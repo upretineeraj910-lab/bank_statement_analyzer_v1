@@ -40,6 +40,8 @@ from analyzer_engine import (
     parse_bob_pdf,
     parse_pnb_pdf,
     parse_kotak_pdf,
+    parse_jana_pdf,
+    parse_rbl_pdf,
 )
 from export_service import create_excel_report, create_los_json
 
@@ -454,6 +456,10 @@ async def upload_statement(
                 records, metadata = parse_standard_chartered_pdf(content, password=password)
             elif "Kotak" in bank_name:
                 records, metadata = parse_kotak_pdf(content, password=password)
+            elif "Jana" in bank_name:
+                records, metadata = parse_jana_pdf(content, password=password)
+            elif "RBL" in bank_name:
+                records, metadata = parse_rbl_pdf(content, password=password)    
             else:
                 records, metadata = parse_universal_pdf(content, password=password, detected_bank=bank_name)
             

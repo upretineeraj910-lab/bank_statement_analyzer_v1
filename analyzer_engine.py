@@ -502,6 +502,10 @@ def detect_bank_format(file_bytes=None, file_path=None, password=None):
                 return {"is_encrypted": False, "detected_bank": "Canara Bank", "layout": "5-column ePassbook Format", "columns": ["Date", "Particulars", "Deposits", "Withdrawals", "Balance"], "pages": len(doc)}
             elif code == "KKBK":
                 return {"is_encrypted": False, "detected_bank": "Kotak Mahindra Bank", "layout": "7-column Kotak Savings Format", "columns": ["#", "Date", "Description", "Chq/Ref. No.", "Withdrawal (Dr.)", "Deposit (Cr.)", "Balance"], "pages": len(doc)}
+            elif code == "JSFB":
+                return {"is_encrypted": False, "detected_bank": "Jana Small Finance Bank", "layout": "6-column Jana Relationship Format", "columns": ["Txn Date", "Narration", "Reference", "Deposits", "Withdrawal", "Balance"], "pages": len(doc)}
+            elif code == "RATN":
+                return {"is_encrypted": False, "detected_bank": "RBL Bank", "layout": "7-column RBL Savings Format", "columns": ["Transaction Date", "Transaction Details", "Cheque ID", "Value Date", "Withdrawal Amt", "Deposit Amt", "Balance"], "pages": len(doc)}
 
         if "UCO BANK" in header_clean or "UCO BANK" in text_upper or "UCBA" in p0_header:
             return {"is_encrypted": False, "detected_bank": "UCO Bank", "layout": "5-column UCO Bank Statement", "columns": ["Date", "Particulars", "Withdrawals", "Deposits", "Balance"], "pages": len(doc)}
@@ -532,11 +536,42 @@ def detect_bank_format(file_bytes=None, file_path=None, password=None):
             return {"is_encrypted": False, "detected_bank": "Federal Bank", "layout": "10-column Table Format", "columns": ["Date", "Value Date", "Particulars", "Tran Type", "Tran ID", "Cheque Details", "Withdrawals", "Deposits", "Balance", "DR/CR"], "pages": len(doc)}
         elif "IDFC FIRST BANK" in header_clean or "ALWAYS YOU FIRST" in text_upper or ("IDFB0" in p0_header and "IFSC" in p0_header):
             return {"is_encrypted": False, "detected_bank": "IDFC FIRST Bank", "layout": "7-column Tabular Format", "columns": ["Transaction Date", "Value Date", "Particulars", "Cheque No", "Debit", "Credit", "Balance"], "pages": len(doc)}
+        elif "KOTAK MAHINDRA BANK" in header_clean or "KOTAK MAHINDRA BANK" in text_upper or "KKBK0" in p0_header or "PAIDVIAKOTAKAPP" in text_upper:
+            return {
+                "is_encrypted": False,
+                "detected_bank": "Kotak Mahindra Bank",
+                "layout": "7-column Kotak Savings Format",
+                "columns": ["#", "Date", "Description", "Chq/Ref. No.", "Withdrawal (Dr.)", "Deposit (Cr.)", "Balance"],
+                "pages": len(doc)
+            }
+        elif "JANA SMALL FINANCE BANK" in header_clean or "JANA SMALL FINANCE BANK" in text_upper or "JSFB0" in p0_header or "JANA.BANK.IN" in text_upper:
+            return {
+                "is_encrypted": False,
+                "detected_bank": "Jana Small Finance Bank",
+                "layout": "6-column Jana Relationship Format",
+                "columns": ["Txn Date", "Narration", "Reference", "Deposits", "Withdrawal", "Balance"],
+                "pages": len(doc)
+            }
+        elif "RBLBANK" in header_clean or "RBL BANK" in text_upper or "RATN0" in p0_header or "RBLBANK.IN" in text_upper:
+            return {
+                "is_encrypted": False,
+                "detected_bank": "RBL Bank",
+                "layout": "7-column RBL Savings Format",
+                "columns": ["Transaction Date", "Transaction Details", "Cheque ID", "Value Date", "Withdrawal Amt", "Deposit Amt", "Balance"],
+                "pages": len(doc)
+            }
+        elif "PUNJAB NATIONAL BANK" in header_clean or "PUNJAB NATIONAL BANK" in text_upper or "PUNB0" in p0_header or "PNB ONE" in text_upper:
+            return {
+                "is_encrypted": False,
+                "detected_bank": "Punjab National Bank",
+                "layout": "6-column PNB ONE Format",
+                "columns": ["Date", "Instrument ID", "Amount (INR)", "Type", "Balance", "Remarks"],
+                "pages": len(doc)
+            }
         elif (
             "BANK OF BARODA" in header_clean
             or "BANK OF BARODA" in text_upper
             or "BARB0" in p0_header
-            or "BARB" in text_upper
             or ("SR.NO" in p0_header and "DR/CR" in p0_header and "TXN. DATE" in p0_header)
             or "STATEMENT OF ACCOUNT FOR THE PERIOD FROM" in p0_header
         ):
@@ -547,8 +582,6 @@ def detect_bank_format(file_bytes=None, file_path=None, password=None):
                 "columns": ["Sr.No", "Txn. Date", "Description", "Cheque No.", "Dr/Cr", "Amount", "Balance"],
                 "pages": len(doc)
             }
-        elif code == "KKBK":
-             return {"is_encrypted": False, "detected_bank": "Kotak Mahindra Bank", "layout": "7-column Kotak Savings Format", "columns": ["#", "Date", "Description", "Chq/Ref. No.", "Withdrawal (Dr.)", "Deposit (Cr.)", "Balance"], "pages": len(doc)}
         else:
             return {"is_encrypted": False, "detected_bank": "Generic Bank Statement", "layout": "Auto-Detect Universal Engine", "columns": ["Date", "Narration", "Debit", "Credit", "Balance"], "pages": len(doc)}
     except Exception as e:
@@ -1057,6 +1090,256 @@ def parse_kotak_pdf(pdf_source, password=None):
 
     return records, metadata
 
+
+
+def parse_jana_pdf(pdf_source, password=None):
+    """
+    Precision Multi-Page Parser for Jana Small Finance Bank Statements.
+    Handles reverse-chronological rows, wrapped references, and reversal entries with 0.00 variance.
+    """
+    metadata = {
+        "bank": "Jana Small Finance Bank",
+        "borrower_name": "Jana Account Holder",
+        "account_no": "",
+        "branch": "Jana SFB Branch",
+        "sol_id": "",
+        "ifsc": "JSFB0000000",
+        "cust_id": "",
+        "email": "",
+        "mobile": "",
+        "account_type": "Savings Account",
+        "period": "",
+        "opening_balance": 0.0,
+        "closing_balance": 0.0,
+        "total_withdrawals": 0.0,
+        "total_deposits": 0.0
+    }
+
+    pages_text = []
+    try:
+        doc = pymupdf.open(stream=pdf_source if isinstance(pdf_source, bytes) else None,
+                           filename=pdf_source if isinstance(pdf_source, str) else None)
+        if doc.is_encrypted and password:
+            doc.authenticate(password)
+        p0_text = doc[0].get_text()
+
+        name_m = re.search(r'\b(JSFB0[A-Z0-9]{6})\b\s*\n+([A-Z][A-Z\s\.]{2,45})\n', p0_text) or re.search(r'JANA SMALL FINANCE BANK\s*\n+([A-Z\s\.]{3,45})\n', p0_text)
+        if name_m:
+            metadata["borrower_name"] = name_m.group(name_m.lastindex).strip()
+
+        acc_m = re.search(r'Account Number\s*[:\s]*([0-9]+)', p0_text, re.I)
+        if acc_m:
+            metadata["account_no"] = acc_m.group(1).strip()
+
+        ifsc_m = re.search(r'\b(JSFB0[A-Z0-9]{6})\b', p0_text)
+        if ifsc_m:
+            metadata["ifsc"] = ifsc_m.group(1).strip()
+
+        br_m = re.search(r'Branch Name\s*[:\s]*([^\n\r]+)', p0_text, re.I)
+        if br_m:
+            metadata["branch"] = br_m.group(1).strip()
+
+        per_m = re.search(r'Statement Period\s*[:\s]*([0-9/]+\s*to\s*[0-9/]+)', p0_text, re.I)
+        if per_m:
+            metadata["period"] = per_m.group(1).strip()
+
+        mob_m = re.search(r'Mobile No\s*[:\s]*([0-9+]+)', p0_text, re.I)
+        if mob_m:
+            metadata["mobile"] = mob_m.group(1).strip()
+
+        email_m = re.search(r'Email Id\s*[:\s]*([^\s\n]+@[^\s\n]+)', p0_text, re.I)
+        if email_m:
+            metadata["email"] = email_m.group(1).strip()
+
+        for page in doc[1:]:
+            pages_text.append(page.get_text() or "")
+        doc.close()
+    except Exception as e:
+        print(f"Jana Metadata error: {e}")
+
+    pat = re.compile(r'(\d{2}/\d{2}/\d{4})\s+([A-Z0-9\s\-/]+?)\s+([\d,]+\.\d{2})\s+(-?[\s\xa0]*[\d,]+\.\d{2})\s*(-?[\s\xa0]*[\d,]+\.\d{2})')
+    records_rev = []
+
+    for pt in pages_text:
+        pt = pt.split("As per RBI circular")[0]
+        pt = re.sub(r'Account Relationship Summary\s*JANA SMALL FINANCE BANK', '', pt, flags=re.I)
+        pt = re.sub(r'Txn Date\s+Narration\s+Reference\s+Deposits\s+Balance\s*Withdrawal', '', pt, flags=re.I)
+        matches = list(pat.finditer(pt))
+        prev_end = 0
+        for m in matches:
+            narr = re.sub(r'\s+', ' ', pt[prev_end:m.start()]).strip()
+            prev_end = m.end()
+            dt, ref, dep_s, bal_s, wd_s = m.groups()
+            ref_clean = re.sub(r'\s+', '', ref)
+            dep = float(re.sub(r'[\s\xa0,]', '', dep_s))
+            bal = float(re.sub(r'[\s\xa0,]', '', bal_s))
+            wd = float(re.sub(r'[\s\xa0,]', '', wd_s))
+            if ref_clean and ref_clean not in narr:
+                narr = f"{narr} Ref:{ref_clean}".strip()
+
+            records_rev.append({
+                "bank": "Jana Small Finance Bank",
+                "account_no": metadata["account_no"],
+                "txn_date": dt,
+                "iso_date": parse_iso_date(dt),
+                "narration": narr,
+                "debit": wd,
+                "credit": dep,
+                "balance": bal,
+                "category": categorize_transaction(narr, wd, dep)
+            })
+
+    records = list(reversed(records_rev))
+    if records:
+        first = records[0]
+        metadata["opening_balance"] = round(first["balance"] + first["debit"] - first["credit"], 2)
+        metadata["closing_balance"] = records[-1]["balance"]
+        metadata["total_withdrawals"] = round(sum(r["debit"] for r in records), 2)
+        metadata["total_deposits"] = round(sum(r["credit"] for r in records), 2)
+        _fill_period_from_records(metadata, records)
+
+    return records, metadata
+
+
+def parse_rbl_pdf(pdf_source, password=None):
+    """
+    Precision Multi-Page Parser for RBL Bank Savings Statements.
+    Extracts all multi-line transactions across pages with exact 0.00 variance reconciliation.
+    """
+    metadata = {
+        "bank": "RBL Bank",
+        "borrower_name": "RBL Account Holder",
+        "account_no": "",
+        "branch": "RBL Bank Branch",
+        "sol_id": "",
+        "ifsc": "RATN0000000",
+        "cust_id": "",
+        "email": "",
+        "mobile": "",
+        "account_type": "Savings Account",
+        "period": "",
+        "opening_balance": 0.0,
+        "closing_balance": 0.0,
+        "total_withdrawals": 0.0,
+        "total_deposits": 0.0
+    }
+
+    full_text = ""
+    try:
+        doc = pymupdf.open(stream=pdf_source if isinstance(pdf_source, bytes) else None,
+                           filename=pdf_source if isinstance(pdf_source, str) else None)
+        if doc.is_encrypted and password:
+            doc.authenticate(password)
+        p0_text = doc[0].get_text()
+
+        name_m = re.search(r'Accountholder\s+Name\s*[:\s]*([^\n\r]+)', p0_text, re.I)
+        if name_m:
+            metadata["borrower_name"] = re.sub(r'\s+', ' ', name_m.group(1)).strip()
+
+        acc_m = re.search(r'Savings\s+Account\s+Number\s*[:\s]*([0-9]+)', p0_text, re.I)
+        if acc_m:
+            metadata["account_no"] = acc_m.group(1).strip()
+
+        ifsc_m = re.search(r'IFSC/RTGS/NEFT\s+Code\s*[:\s]*([A-Z0-9]+)', p0_text, re.I)
+        if ifsc_m:
+            metadata["ifsc"] = ifsc_m.group(1).strip()
+
+        br_m = re.search(r'Home\s+Branch\s*[:\s]*([^\n\r]+)', p0_text, re.I)
+        if br_m:
+            metadata["branch"] = re.sub(r'\s+', ' ', br_m.group(1)).strip()
+
+        per_m = re.search(r'Period\s*[:\s]*([0-9-]+\s*to\s*[0-9-]+)', p0_text, re.I)
+        if per_m:
+            metadata["period"] = re.sub(r'\s+', ' ', per_m.group(1)).strip()
+
+        mob_m = re.search(r'Phone\s*[:\s]*([+0-9\(\)]+)', p0_text, re.I)
+        if mob_m:
+            metadata["mobile"] = mob_m.group(1).strip()
+
+        email_m = re.search(r'Email\s+Id\s*[:\s]*([^\s\n]+@[^\s\n]+)', p0_text, re.I)
+        if email_m:
+            metadata["email"] = email_m.group(1).strip()
+
+        for pno, page in enumerate(doc):
+            pt = page.get_text() or ""
+            if "Important Information" in pt and pno > 0:
+                break
+            pt = re.sub(r'^\s*\d{2}/\d{2}/\d{4}\s+\d{1,2}:\d{2}\s*[ap]m\s*\n\d+\s*\nPage\s+\d+\s+of\s+\d+\s*', '', pt, flags=re.I)
+            if pno == 0:
+                m_hdr = re.search(r'Balance\s*\(₹\)\s*', pt)
+                if m_hdr:
+                    pt = pt[m_hdr.end():]
+            pt = re.sub(r'Statement[\s\t]+Summary', ' ', pt, flags=re.I)
+            m_sum = re.search(r'Opening[\s\t]+Balance[\s\S]*?Lien[\s\t]+Amt[\s\t]*₹?[\s\t]*[\d,]+\.\d{2}[\s\t:]*', pt, re.I)
+            if m_sum:
+                open_m = re.search(r'Opening[\s\t]+Balance[\s\t]*₹?[\s\t]*([\d,]+\.\d{2})', m_sum.group(0), re.I)
+                if open_m:
+                    metadata["opening_balance"] = clean_amount(open_m.group(1))
+                close_m = re.search(r'Closing[\s\t]+Balance[\s\t]*₹?[\s\t]*([\d,]+\.\d{2})', m_sum.group(0), re.I)
+                if close_m:
+                    metadata["closing_balance"] = clean_amount(close_m.group(1))
+                pt = pt[:m_sum.start()] + "\n" + pt[m_sum.end():]
+            full_text += "\n" + pt
+        doc.close()
+    except Exception as e:
+        print(f"RBL Metadata error: {e}")
+
+    pat = re.compile(
+        r'(\d{2}/\d{2}/\d{4})\s+(.+?)\s+(\d{2}/\d{2}/\d{4})\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})(?=\s*(?:\d{2}/\d{2}/\d{4}|$))',
+        re.S
+    )
+    matches = list(pat.finditer(full_text))
+
+    raw_rev = []
+    for m in matches:
+        dt, narr_raw, _, amt_s, bal_s = m.groups()
+        raw_rev.append({
+            "date": dt,
+            "narr": re.sub(r'\s+', ' ', narr_raw).strip(),
+            "amt": clean_amount(amt_s),
+            "balance": clean_amount(bal_s)
+        })
+
+    raw = list(reversed(raw_rev))
+    records = []
+    prev_bal = metadata["opening_balance"]
+
+    for r in raw:
+        bal, amt, narr = r["balance"], r["amt"], r["narr"]
+        if not records and prev_bal == 0.0:
+            prev_bal = _infer_opening_balance(bal, amt, narr)
+            metadata["opening_balance"] = prev_bal
+
+        diff = round(bal - prev_bal, 2)
+        if abs(diff - amt) < 0.05:
+            credit, debit = amt, 0.0
+        elif abs(diff + amt) < 0.05:
+            credit, debit = 0.0, amt
+        elif diff > 0:
+            credit, debit = amt, 0.0
+        else:
+            credit, debit = 0.0, amt
+
+        prev_bal = bal
+        records.append({
+            "bank": "RBL Bank",
+            "account_no": metadata["account_no"],
+            "txn_date": r["date"],
+            "iso_date": parse_iso_date(r["date"]),
+            "narration": narr,
+            "debit": debit,
+            "credit": credit,
+            "balance": bal,
+            "category": categorize_transaction(narr, debit, credit)
+        })
+
+    if records:
+        metadata["closing_balance"] = records[-1]["balance"]
+        metadata["total_withdrawals"] = round(sum(r["debit"] for r in records), 2)
+        metadata["total_deposits"] = round(sum(r["credit"] for r in records), 2)
+        _fill_period_from_records(metadata, records)
+
+    return records, metadata
 def calculate_daily_abb(records, opening_balance, closing_balance):
     if not records:
         return {"overall_abb": 0.0, "monthly_abb": {}, "min_balance": 0.0, "max_balance": 0.0}
