@@ -61,18 +61,39 @@ def parse_icici_pdf(pdf_source, password=None,
             if not password or not doc.authenticate(password):
                 raise ValueError("ICICI Bank PDF is password protected or password is incorrect")
 
+        p0_text = doc[0].get_text("text") if len(doc) > 0 else ""
         full_text = "\n".join(page.get_text("text") for page in doc)
+
         acc = re.search(
-            r"(?:Saving|Savings|Current|Salary)\s+Account\s+no\.?\s*(\d{9,18})",
+            r"(?:Saving|Savings|Current|Salary)?\s*Account\s+no\.?\s*(\d{9,18})",
             full_text, re.I,
         )
         if acc:
             metadata["account_no"] = acc.group(1)
+
         period = re.search(
             r"for\s+the\s+period\s+([^\r\n]+)", full_text, re.I
         )
         if period:
             metadata["period"] = period.group(1).strip()
+
+        br_m = re.search(r"Your\s+Base\s+Branch\s*:\s*([^\r\n,]+)", p0_text, re.I)
+        if br_m:
+            metadata["branch"] = br_m.group(1).strip()
+
+        # Extract borrower name located just above address block on Page 1
+        if len(doc) > 0:
+            p0_words = doc[0].get_text("words")
+            name_lines = {}
+            for w in p0_words:
+                if w[0] < 250 and 115 <= w[1] <= 155:
+                    y_key = round(w[1], 1)
+                    name_lines.setdefault(y_key, []).append((w[0], w[4]))
+            for y_k in sorted(name_lines.keys()):
+                cand = " ".join(t for _, t in sorted(name_lines[y_k])).strip()
+                if cand and re.match(r"^[A-Z][A-Z\s\.]{3,45}$", cand) and "STATEMENT" not in cand and "ACCOUNT" not in cand:
+                    metadata["borrower_name"] = cand
+                    break
 
         for page in doc:
             words = page.get_text("words")
@@ -81,22 +102,29 @@ def parse_icici_pdf(pdf_source, password=None,
             if not date_words:
                 continue
 
+            # Identify bottom of the table header row ("Balance (INR)" / "Transaction Date")
+            hdr_bottom_y = max(
+                (w[3] for w in words if w[1] < date_words[0][1] and w[4].strip() in ("(INR)", "Date", "Remarks", "Number")),
+                default=0.0,
+            )
+
             # Footer begins after the final transaction on a page. Keep it out of
             # the final narration without truncating long transaction references.
             footer_y = min(
-                (w[1] for w in words if w[4].strip().lower().strip(" ,.:;") in _FOOTER_MARKERS),
+                (w[1] for w in words if w[4].strip().lower().strip(" ,.:;") in _FOOTER_MARKERS and w[1] > date_words[-1][1]),
                 default=page.rect.height + 1,
             )
 
             for idx, date_word in enumerate(date_words):
                 y = date_word[1]
-                next_y = date_words[idx + 1][1] if idx + 1 < len(date_words) else footer_y
-                if next_y <= y:
-                    next_y = page.rect.height + 1
+                # Each ICICI transaction prints a short title ~5pt ABOVE the date baseline.
+                # Using [y - 7.5, next_y - 7.5) keeps each row's title with its own row
+                # and prevents next-row title leakage.
+                row_top = max(hdr_bottom_y + 0.5, y - 7.5)
+                next_y = (date_words[idx + 1][1] - 7.5) if idx + 1 < len(date_words) else footer_y
+                if next_y <= row_top:
+                    next_y = footer_y
 
-                # In this ICICI layout, the withdrawal/deposit amount and balance
-                # share the same baseline as the transaction date. Their X position
-                # identifies the original statement column.
                 row_amounts = [
                     w for w in words
                     if abs(w[1] - y) <= 2.5
@@ -121,18 +149,18 @@ def parse_icici_pdf(pdf_source, password=None,
                 for word in words:
                     x0, y0, _x1, _y1, value = word[:5]
                     value = value.strip()
-                    if y0 < y - 1 or y0 >= next_y - 1:
+                    if y0 < row_top or y0 >= next_y:
                         continue
                     if _DATE_RE.fullmatch(value) or _AMOUNT_RE.fullmatch(value.replace(",", "")):
                         continue
-                    # The serial number is printed at the far left of the date row.
-                    if abs(y0 - y) <= 2.5 and x0 < 75 and value.isdigit():
+                    # Serial number at the far left of the date row
+                    if abs(y0 - y) <= 2.5 and x0 < 55 and value.isdigit():
                         continue
                     if y0 >= footer_y:
                         continue
                     if value.lower().strip(" ,.:;") in {"www.icici.bank.in", "dial", "sincerely", "sincerly", "legends"}:
                         continue
-                    narration_parts.append((y0, x0, value))
+                    narration_parts.append((round(y0, 1), x0, value))
 
                 narration = " ".join(
                     item[2] for item in sorted(narration_parts, key=lambda z: (z[0], z[1]))
