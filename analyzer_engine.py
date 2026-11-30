@@ -517,13 +517,13 @@ def detect_bank_format(file_bytes=None, file_path=None, password=None):
             "ICICI BANK" in header_clean
             or "WWW.ICICIBANK.COM" in text_upper
             or "WWW.ICICI.BANK.IN" in text_upper
-            or "STATEMENT OF TRANSACTIONS IN SAVING ACCOUNT" in text_upper
+            or "STATEMENT OF TRANSACTIONS IN SAVING" in text_upper
         ):
             return {
                 "is_encrypted": False,
                 "detected_bank": "ICICI Bank",
-                "layout": "7-column Tabular Format",
-                "columns": ["S No.", "Transaction Date", "Cheque Number", "Transaction Remarks", "Withdrawal Amount", "Deposit Amount", "Balance"],
+                "layout": "ICICI Dual-Layout Format",
+                "columns": ["Date", "Mode / Chq", "Particulars", "Deposits", "Withdrawals", "Balance"],
                 "pages": len(doc)
             }
         elif "CANARA BANK" in header_clean or "CANARA BANK" in text_upper or "CANARA SB" in text_upper or "CNRB0" in p0_header:
