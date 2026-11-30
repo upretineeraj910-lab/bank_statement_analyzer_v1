@@ -259,7 +259,7 @@ def categorize_transaction(desc, debit=0.0, credit=0.0):
                 r'(ACH\s*D[-_]|ACHDR|ACH-DR|NACH[-_]|BFLAUTOPAY|_EMI_|LOAN\s*REC|CANFIN|TATACAP|TCHHL|TCHIN|ADINGEN_TATA|CANARA\s*RO|HINDON)'
             )
             is_direct_emi = bool(re.search(emi_patterns, d)) or (
-                any(k in d for k in ["KRAZYBEE", "POONAWALLAFIN", "NORTHERN ARC", "ADITYA BIRLA FINANCE", "MUTHOOT", "MPOKKET", "TALAZEN", "POCKETMIT", "JAIFINANCE"])
+                any(k in d for k in ["KRAZYBEE", "POONAWALLAFIN", "NORTHERN ARC", "ADITYA BIRLA FIN", "MUTHOOT", "MPOKKET", "TALAZEN", "POCKETMIT", "JAIFINANCE"])
             )
             if re.search(r'IB\s*BILLPAY\s*DR[-_\s]*HDFC', d) and re.search(r'\d{6}X{4,6}\d{4}', d):
                 is_direct_emi = True
@@ -506,6 +506,30 @@ def detect_bank_format(file_bytes=None, file_path=None, password=None):
                 return {"is_encrypted": False, "detected_bank": "Jana Small Finance Bank", "layout": "6-column Jana Relationship Format", "columns": ["Txn Date", "Narration", "Reference", "Deposits", "Withdrawal", "Balance"], "pages": len(doc)}
             elif code == "RATN":
                 return {"is_encrypted": False, "detected_bank": "RBL Bank", "layout": "7-column RBL Savings Format", "columns": ["Transaction Date", "Transaction Details", "Cheque ID", "Value Date", "Withdrawal Amt", "Deposit Amt", "Balance"], "pages": len(doc)}
+            elif code == "CBIN":
+                return {
+                    "is_encrypted": False,
+                    "detected_bank": "Central Bank of India",
+                    "layout": "8-column Standard Format",
+                    "columns": ["Post Date", "Value Date", "Branch Code", "Cheque Number", "Transaction Description", "Debit", "Credit", "Balance"],
+                    "pages": len(doc),
+                }
+            elif code == "YESB":
+                return {
+                    "is_encrypted": False,
+                    "detected_bank": "YES Bank",
+                    "layout": "7-column Retail Salary Format",
+                    "columns": ["Transaction Date", "Value Date", "Cheque/Ref No", "Description", "Withdrawals", "Deposits", "Running Balance"],
+                    "pages": len(doc),
+                }
+            elif code == "BARB":
+                return {
+                    "is_encrypted": False,
+                    "detected_bank": "Bank of Baroda",
+                    "layout": "7-column Dr/Cr Format",
+                    "columns": ["Sr.No", "Txn. Date", "Description", "Cheque No.", "Dr/Cr", "Amount", "Balance"],
+                    "pages": len(doc),
+                }
 
         if "UCO BANK" in header_clean or "UCO BANK" in text_upper or "UCBA" in p0_header:
             return {"is_encrypted": False, "detected_bank": "UCO Bank", "layout": "5-column UCO Bank Statement", "columns": ["Date", "Particulars", "Withdrawals", "Deposits", "Balance"], "pages": len(doc)}
@@ -536,7 +560,23 @@ def detect_bank_format(file_bytes=None, file_path=None, password=None):
             return {"is_encrypted": False, "detected_bank": "Federal Bank", "layout": "10-column Table Format", "columns": ["Date", "Value Date", "Particulars", "Tran Type", "Tran ID", "Cheque Details", "Withdrawals", "Deposits", "Balance", "DR/CR"], "pages": len(doc)}
         elif "IDFC FIRST BANK" in header_clean or "ALWAYS YOU FIRST" in text_upper or ("IDFB0" in p0_header and "IFSC" in p0_header):
             return {"is_encrypted": False, "detected_bank": "IDFC FIRST Bank", "layout": "7-column Tabular Format", "columns": ["Transaction Date", "Value Date", "Particulars", "Cheque No", "Debit", "Credit", "Balance"], "pages": len(doc)}
-        elif "KOTAK MAHINDRA BANK" in header_clean or "KOTAK MAHINDRA BANK" in text_upper or "KKBK0" in p0_header or "PAIDVIAKOTAKAPP" in text_upper:
+        elif "YES BANK" in header_clean or "YESTOUCH@YESBANK.IN" in text_upper or "YESB0" in p0_header:
+            return {
+                "is_encrypted": False,
+                "detected_bank": "YES Bank",
+                "layout": "7-column Retail Salary Format",
+                "columns": ["Transaction Date", "Value Date", "Cheque/Ref No", "Description", "Withdrawals", "Deposits", "Running Balance"],
+                "pages": len(doc),
+            }
+        elif "CENTRAL BANK OF INDIA" in header_clean or "CENTRAL BANK OF INDIA" in text_upper or "CBIN0" in p0_header:
+            return {
+                "is_encrypted": False,
+                "detected_bank": "Central Bank of India",
+                "layout": "8-column Standard Format",
+                "columns": ["Post Date", "Value Date", "Branch Code", "Cheque Number", "Transaction Description", "Debit", "Credit", "Balance"],
+                "pages": len(doc),
+            }
+        elif "KOTAK MAHINDRA BANK" in header_clean or "KOTAK MAHINDRA BANK" in text_upper or "PAIDVIAKOTAKAPP" in text_upper:
             return {
                 "is_encrypted": False,
                 "detected_bank": "Kotak Mahindra Bank",
@@ -600,10 +640,31 @@ from bank_parsers.idfc_parser import parse_idfc_pdf
 from bank_parsers.federal_parser import parse_federal_pdf
 from bank_parsers.universal_parser import parse_universal_pdf
 from bank_parsers.uco_parser import parse_uco_pdf as _parse_uco_pdf
+from bank_parsers.cbi_parser import parse_cbi_pdf as _parse_cbi_modular
+from bank_parsers.yes_parser import parse_yes_pdf as _parse_yes_modular
+
 
 def parse_uco_bank_pdf(pdf_source, password=None):
     return _parse_uco_pdf(
         pdf_source, password=password,
+        categorize_fn=categorize_transaction,
+        date_parser=parse_iso_date,
+    )
+
+
+def parse_cbi_pdf(pdf_source, password=None):
+    return _parse_cbi_modular(
+        pdf_source,
+        password=password,
+        categorize_fn=categorize_transaction,
+        date_parser=parse_iso_date,
+    )
+
+
+def parse_yes_pdf(pdf_source, password=None):
+    return _parse_yes_modular(
+        pdf_source,
+        password=password,
         categorize_fn=categorize_transaction,
         date_parser=parse_iso_date,
     )

@@ -129,7 +129,7 @@ def categorize_transaction(desc, debit=0.0, credit=0.0):
                 r'(ACH\s*D[-_]|ACHDR|ACH-DR|NACH[-_]|BFLAUTOPAY|_EMI_|LOAN\s*REC|CANFIN|TATACAP|TCHHL|TCHIN|ADINGEN_TATA|CANARA\s*RO|HINDON)'
             )
             is_direct_emi = bool(re.search(emi_patterns, d)) or (
-                any(k in d for k in ["KRAZYBEE", "POONAWALLAFIN", "NORTHERN ARC", "ADITYA BIRLA FINANCE", "MUTHOOT"])
+                any(k in d for k in ["KRAZYBEE", "POONAWALLAFIN", "NORTHERN ARC", "ADITYA BIRLA FIN", "MUTHOOT", "MPOKKET", "TALAZEN", "POCKETMIT", "JAIFINANCE"])
             )
             if re.search(r'IB\s*BILLPAY\s*DR[-_\s]*HDFC', d) and re.search(r'\d{6}X{4,6}\d{4}', d):
                 is_direct_emi = True

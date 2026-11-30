@@ -18,6 +18,8 @@ from .sbi_parser import parse_sbi_pdf
 from .idfc_parser import parse_idfc_pdf
 from .federal_parser import parse_federal_pdf
 from .universal_parser import parse_universal_pdf
+from .cbi_parser import parse_cbi_pdf
+from .yes_parser import parse_yes_pdf
 
 __all__ = [
     "MONTH_MAP",
@@ -37,4 +39,6 @@ __all__ = [
     "parse_idfc_pdf",
     "parse_federal_pdf",
     "parse_universal_pdf",
+    "parse_cbi_pdf",
+    "parse_yes_pdf",
 ]
