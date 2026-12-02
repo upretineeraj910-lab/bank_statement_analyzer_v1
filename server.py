@@ -4,6 +4,8 @@ FastAPI Web Application backend.
 """
 
 import os
+import re
+import uuid
 import json
 import sqlite3
 import traceback
@@ -93,33 +95,58 @@ def get_db_conn():
     conn.execute("PRAGMA busy_timeout=5000;")
     return conn
 
+
+SESSION_COOKIE_NAME = "bsa_session_id"
+_VALID_SID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
+
+
+@app.middleware("http")
+async def session_isolation_middleware(request: Request, call_next):
+    raw_sid = request.cookies.get(SESSION_COOKIE_NAME, "")
+    has_valid = bool(raw_sid and _VALID_SID_RE.fullmatch(raw_sid))
+    sid = raw_sid if has_valid else uuid.uuid4().hex
+    request.state.session_id = sid
+    response = await call_next(request)
+    if not has_valid:
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=sid,
+            httponly=True,
+            samesite="lax",
+            max_age=60 * 60 * 24 * 30,
+        )
+    return response
+
+
 @app.get("/api/statements")
-def get_statements():
+def get_statements(request: Request):
+    sid = request.state.session_id
     conn = get_db_conn()
     c = conn.cursor()
-    c.execute("SELECT * FROM statements ORDER BY id ASC")
+    c.execute("SELECT * FROM statements WHERE session_id = ? ORDER BY id ASC", (sid,))
     stmts = [dict(r) for r in c.fetchall()]
     conn.close()
     return {"statements": stmts}
 
 @app.get("/api/dashboard")
-def get_dashboard(bank: Optional[str] = None):
+def get_dashboard(request: Request, bank: Optional[str] = None):
+    sid = request.state.session_id
     conn = get_db_conn()
     c = conn.cursor()
     
     if bank and str(bank).lower() != 'all':
-        c.execute("SELECT * FROM statements WHERE bank = ? OR account_no = ?", (bank, bank))
+        c.execute("SELECT * FROM statements WHERE session_id = ? AND (bank = ? OR account_no = ?)", (sid, bank, bank))
     else:
-        c.execute("SELECT * FROM statements ORDER BY id ASC")
+        c.execute("SELECT * FROM statements WHERE session_id = ? ORDER BY id ASC", (sid,))
     stmts = [dict(r) for r in c.fetchall()]
     
-    c.execute("SELECT bank, borrower_name, account_no, abb, closing_balance FROM statements")
+    c.execute("SELECT bank, borrower_name, account_no, abb, closing_balance FROM statements WHERE session_id = ?", (sid,))
     all_stmts = [dict(r) for r in c.fetchall()]
     
     if bank and str(bank).lower() != 'all':
-        c.execute("SELECT * FROM transactions WHERE bank = ? OR account_no = ? ORDER BY iso_date DESC, id DESC", (bank, bank))
+        c.execute("SELECT * FROM transactions WHERE session_id = ? AND (bank = ? OR account_no = ?) ORDER BY iso_date DESC, id DESC", (sid, bank, bank))
     else:
-        c.execute("SELECT * FROM transactions ORDER BY iso_date DESC, id DESC")
+        c.execute("SELECT * FROM transactions WHERE session_id = ? ORDER BY iso_date DESC, id DESC", (sid,))
     txns = [dict(r) for r in c.fetchall()]
     conn.close()
     
@@ -299,6 +326,7 @@ def get_dashboard(bank: Optional[str] = None):
 
 @app.get("/api/transactions")
 def get_transactions(
+    request: Request,
     bank: Optional[str] = None,
     tab: str = "all",
     search: Optional[str] = None,
@@ -312,11 +340,12 @@ def get_transactions(
     page: int = 1,
     limit: int = 50
 ):
+    sid = request.state.session_id
     conn = get_db_conn()
     c = conn.cursor()
     
-    where_clauses = []
-    params = []
+    where_clauses = ["session_id = ?"]
+    params = [sid]
     
     if bank and str(bank).lower() != 'all':
         where_clauses.append("(bank = ? OR account_no = ?)")
@@ -385,12 +414,13 @@ def get_transactions(
     }
 
 @app.post("/api/reset")
-def reset_session():
-    clear_db()
+def reset_session(request: Request):
+    clear_db(session_id=request.state.session_id)
     return {"success": True, "message": "Session reset successfully."}
 
 @app.post("/api/upload")
 async def upload_statement(
+    request: Request,
     file: Optional[UploadFile] = File(None),
     files: Optional[list[UploadFile]] = File(None),
     password: Optional[str] = Form(None)
@@ -482,7 +512,7 @@ async def upload_statement(
             records = tag_recurring_salary(records)
             records = auto_categorize_with_ai(records)
             insights = compute_underwriting_insights(records, metadata)
-            save_statement_to_db(records, metadata, insights, filename=filename)
+            save_statement_to_db(records, metadata, insights, filename=filename, session_id=request.state.session_id)
             
             total_parsed_rows += len(records)
             ingested_statements.append({
@@ -520,19 +550,20 @@ async def upload_statement(
         raise HTTPException(status_code=500, detail=f"Processing failed: {str(e)}")
 
 @app.get("/api/export/excel")
-def export_excel(bank: Optional[str] = None):
+def export_excel(request: Request, bank: Optional[str] = None):
+    sid = request.state.session_id
     conn = get_db_conn()
     c = conn.cursor()
     
     if bank and str(bank).lower() != 'all':
-        c.execute("SELECT * FROM statements WHERE bank = ? OR account_no = ?", (bank, bank))
+        c.execute("SELECT * FROM statements WHERE session_id = ? AND (bank = ? OR account_no = ?)", (sid, bank, bank))
         stmts = [dict(r) for r in c.fetchall()]
-        c.execute("SELECT * FROM transactions WHERE bank = ? OR account_no = ? ORDER BY iso_date DESC, id DESC", (bank, bank))
+        c.execute("SELECT * FROM transactions WHERE session_id = ? AND (bank = ? OR account_no = ?) ORDER BY iso_date DESC, id DESC", (sid, bank, bank))
         txns = [dict(r) for r in c.fetchall()]
     else:
-        c.execute("SELECT * FROM statements ORDER BY id ASC")
+        c.execute("SELECT * FROM statements WHERE session_id = ? ORDER BY id ASC", (sid,))
         stmts = [dict(r) for r in c.fetchall()]
-        c.execute("SELECT * FROM transactions ORDER BY iso_date DESC, id DESC")
+        c.execute("SELECT * FROM transactions WHERE session_id = ? ORDER BY iso_date DESC, id DESC", (sid,))
         txns = [dict(r) for r in c.fetchall()]
     conn.close()
     
@@ -570,19 +601,20 @@ def export_excel(bank: Optional[str] = None):
     )
 
 @app.get("/api/export/json")
-def export_json(bank: Optional[str] = None):
+def export_json(request: Request, bank: Optional[str] = None):
+    sid = request.state.session_id
     conn = get_db_conn()
     c = conn.cursor()
     
     if bank and str(bank).lower() != 'all':
-        c.execute("SELECT * FROM statements WHERE bank = ? OR account_no = ?", (bank, bank))
+        c.execute("SELECT * FROM statements WHERE session_id = ? AND (bank = ? OR account_no = ?)", (sid, bank, bank))
         stmts = [dict(r) for r in c.fetchall()]
-        c.execute("SELECT * FROM transactions WHERE bank = ? OR account_no = ? ORDER BY iso_date DESC, id DESC", (bank, bank))
+        c.execute("SELECT * FROM transactions WHERE session_id = ? AND (bank = ? OR account_no = ?) ORDER BY iso_date DESC, id DESC", (sid, bank, bank))
         txns = [dict(r) for r in c.fetchall()]
     else:
-        c.execute("SELECT * FROM statements ORDER BY id ASC")
+        c.execute("SELECT * FROM statements WHERE session_id = ? ORDER BY id ASC", (sid,))
         stmts = [dict(r) for r in c.fetchall()]
-        c.execute("SELECT * FROM transactions ORDER BY iso_date DESC, id DESC")
+        c.execute("SELECT * FROM transactions WHERE session_id = ? ORDER BY iso_date DESC, id DESC", (sid,))
         txns = [dict(r) for r in c.fetchall()]
     conn.close()
     
