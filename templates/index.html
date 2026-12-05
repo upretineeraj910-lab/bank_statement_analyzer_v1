@@ -24,12 +24,12 @@
           },
           colors: {
             navy: {
-              950: '#070A11',
-              900: '#0B0F19',
-              850: '#0F172A',
-              800: '#151E32',
-              700: '#1E293B',
-              600: '#334155',
+              950: '#09090B',
+              900: '#121215',
+              850: '#18181B',
+              800: '#202024',
+              700: '#27272A',
+              600: '#3F3F46',
             }
           }
         }
@@ -37,15 +37,19 @@
     }
   </script>
   <style>
-    /* Modern dialog modal styles adhering to guidance */
+    /* Clean, crisp UI — zero heavy blur */
+    body {
+      background-color: #09090B;
+      color: #F4F4F5;
+      -webkit-font-smoothing: antialiased;
+    }
     dialog:modal {
       overscroll-behavior: contain;
     }
     dialog::backdrop {
       overflow: hidden;
       overscroll-behavior: contain;
-      background: rgba(3, 7, 18, 0.75);
-      backdrop-filter: blur(6px);
+      background: rgba(9, 9, 11, 0.72);
     }
     /* Custom scrollbars */
     ::-webkit-scrollbar {
@@ -53,21 +57,21 @@
       height: 6px;
     }
     ::-webkit-scrollbar-track {
-      background: #0B0F19;
+      background: #121215;
     }
     ::-webkit-scrollbar-thumb {
-      background: #334155;
+      background: #3F3F46;
       border-radius: 9999px;
     }
     ::-webkit-scrollbar-thumb:hover {
-      background: #475569;
+      background: #52525B;
     }
   </style>
 </head>
-<body class="bg-navy-950 text-slate-100 font-sans min-h-screen flex flex-col selection:bg-indigo-500 selection:text-white">
+<body class="bg-navy-950 text-slate-100 font-sans min-h-screen flex flex-col selection:bg-emerald-500 selection:text-white">
 
   <!-- ================= TOP NAVIGATION BAR ================= -->
-  <header class="sticky top-0 z-30 bg-navy-900/90 backdrop-blur-md border-b border-navy-700/80 px-4 lg:px-8 py-3.5 flex flex-wrap items-center justify-between gap-4">
+  <header class="sticky top-0 z-30 bg-navy-900 border-b border-navy-700 px-4 lg:px-8 py-3.5 flex flex-wrap items-center justify-between gap-4">
     <!-- Brand & Version -->
     <div class="flex items-center gap-3">
       <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 to-emerald-500 p-0.5 shadow-lg shadow-indigo-500/20 flex items-center justify-center">
@@ -143,9 +147,7 @@
       </div>
 
       <!-- Main Drag & Drop Hero Card -->
-      <div class="bg-navy-900/90 rounded-3xl border border-navy-700/80 p-6 lg:p-10 shadow-2xl relative overflow-hidden text-left">
-        <div class="absolute -right-16 -top-16 w-56 h-56 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none"></div>
-        <div class="absolute -left-16 -bottom-16 w-56 h-56 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none"></div>
+      <div class="bg-navy-900 rounded-2xl border border-navy-700 p-6 lg:p-10 shadow-lg relative overflow-hidden text-left">
 
         <!-- Dropzone interactive surface -->
         <div 
@@ -444,13 +446,27 @@
     <!-- ================= MAIN VIEWPORT ================= -->
     <main class="flex-1 p-4 lg:p-7 space-y-6 overflow-y-auto max-h-none lg:max-h-[calc(100vh-65px)]">
 
+      <!-- ================= 0. EASY-TO-READ HUMAN SUMMARY ================= -->
+      <div id="humanSummaryCard" class="bg-navy-900 rounded-2xl border border-navy-700 p-4 lg:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+            <h2 class="text-sm font-bold text-white">Quick Summary (Easy to Read)</h2>
+          </div>
+          <span id="humanOverallBadge" class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-navy-800 text-slate-300 border border-navy-600">Awaiting statement</span>
+        </div>
+        <div id="humanSummaryBullets" class="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs text-slate-300">
+          <div class="bg-navy-850 border border-navy-700 rounded-xl p-3">Upload a bank statement PDF to see a simple breakdown of salary, EMIs, bounces, and average balance.</div>
+        </div>
+      </div>
+
       <!-- ================= 1. EXECUTIVE RISK & KPI CARDS (TOP BAR) ================= -->
       <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
         
-        <!-- KPI 1: Monthly Verified Salary -->
-        <div class="bg-navy-900 rounded-2xl border border-navy-700/80 p-4 relative overflow-hidden shadow-sm hover:border-navy-600 transition group">
+        <!-- KPI 1: Monthly Salary -->
+        <div class="bg-navy-900 rounded-2xl border border-navy-700 p-4 relative overflow-hidden hover:border-navy-600 transition group">
           <div class="flex items-center justify-between text-xs mb-2">
-            <span class="text-slate-400 font-medium">Monthly Verified Salary</span>
+            <span class="text-slate-400 font-medium">Monthly Salary</span>
             <div class="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
               <i data-lucide="badge-check" class="w-4 h-4"></i>
             </div>
@@ -460,69 +476,69 @@
             <div id="kpiEmployerName" class="text-xs text-emerald-400 truncate font-medium">—</div>
             <div class="text-[11px] text-slate-500 flex items-center justify-between pt-1">
               <span id="kpiAvgSalary">Avg: ₹0/mo</span>
-              <span class="text-emerald-400 font-semibold">NEFT Verified</span>
+              <span class="text-emerald-400 font-semibold">Salary Inflow</span>
             </div>
           </div>
         </div>
 
-        <!-- KPI 2: Active Debt & EMI Outflows -->
-        <div class="bg-navy-900 rounded-2xl border border-navy-700/80 p-4 relative overflow-hidden shadow-sm hover:border-navy-600 transition group">
+        <!-- KPI 2: Monthly Loan / EMI -->
+        <div class="bg-navy-900 rounded-2xl border border-navy-700 p-4 relative overflow-hidden hover:border-navy-600 transition group">
           <div class="flex items-center justify-between text-xs mb-2">
-            <span class="text-slate-400 font-medium">Active Debt & Outflows</span>
+            <span class="text-slate-400 font-medium">Monthly Loan / EMI</span>
             <div class="w-7 h-7 rounded-lg bg-rose-500/10 text-rose-400 flex items-center justify-center">
               <i data-lucide="credit-card" class="w-4 h-4"></i>
             </div>
           </div>
           <div class="space-y-1">
             <div id="kpiMonthlyObligations" class="text-xl font-bold font-mono text-white tracking-tight">₹ 0 /mo</div>
-            <div id="kpiJumboSummary" class="text-xs text-rose-400 truncate font-medium">₹0 Jumbo Loans</div>
+            <div id="kpiJumboSummary" class="text-xs text-rose-400 truncate font-medium">₹0 Loans Received</div>
             <div class="text-[11px] text-slate-500 flex items-center justify-between pt-1">
-              <span id="kpiMandateCount">0 Mandates</span>
-              <span id="kpiFoirSummary" class="text-rose-400 font-semibold">FOIR ~0%</span>
+              <span id="kpiMandateCount">0 Lenders</span>
+              <span id="kpiFoirSummary" class="text-rose-400 font-semibold">EMI vs Income: 0%</span>
             </div>
           </div>
         </div>
 
         <!-- KPI 3: Stock Market & MF Flow -->
-        <div class="bg-navy-900 rounded-2xl border border-navy-700/80 p-4 relative overflow-hidden shadow-sm hover:border-navy-600 transition group">
+        <div class="bg-navy-900 rounded-2xl border border-navy-700 p-4 relative overflow-hidden hover:border-navy-600 transition group">
           <div class="flex items-center justify-between text-xs mb-2">
             <span class="text-slate-400 font-medium">Stock & MF Investments</span>
-            <div class="w-7 h-7 rounded-lg bg-indigo-500/10 text-indigo-400 flex items-center justify-center">
+            <div class="w-7 h-7 rounded-lg bg-sky-500/10 text-sky-400 flex items-center justify-center">
               <i data-lucide="trending-up" class="w-4 h-4"></i>
             </div>
           </div>
           <div class="space-y-1">
             <div id="kpiStockTotalFlow" class="text-xl font-bold font-mono text-white tracking-tight">₹ 0</div>
-            <div class="text-xs text-indigo-400 truncate font-medium">Angel One & ICCL Clearing</div>
+            <div class="text-xs text-sky-400 truncate font-medium">Broker & Mutual Funds</div>
             <div class="text-[11px] text-slate-500 flex items-center justify-between pt-1">
               <span id="kpiAngelInflows">Angel: ₹0</span>
-              <span class="text-indigo-400 font-semibold">NSE/BSE MFSS</span>
+              <span class="text-sky-400 font-semibold">Investments</span>
             </div>
           </div>
         </div>
 
-        <!-- KPI 4: Credit Card & Wallet Churning -->
-        <div class="bg-navy-900 rounded-2xl border border-navy-700/80 p-4 relative overflow-hidden shadow-sm hover:border-navy-600 transition group">
+        <!-- KPI 4: Credit Card & Wallet Usage -->
+        <div class="bg-navy-900 rounded-2xl border border-navy-700 p-4 relative overflow-hidden hover:border-navy-600 transition group">
           <div class="flex items-center justify-between text-xs mb-2">
-            <span class="text-slate-400 font-medium">CC & Wallet Churning</span>
+            <span class="text-slate-400 font-medium">Card & Wallet Usage</span>
             <div class="w-7 h-7 rounded-lg bg-amber-500/10 text-amber-400 flex items-center justify-center">
               <i data-lucide="refresh-cw" class="w-4 h-4"></i>
             </div>
           </div>
           <div class="space-y-1">
             <div id="kpiChurnVolume" class="text-xl font-bold font-mono text-white tracking-tight">₹ 0</div>
-            <div class="text-xs text-amber-400 truncate font-medium">CRED & Card Revolvers</div>
+            <div class="text-xs text-amber-400 truncate font-medium">Credit Cards & Wallets</div>
             <div class="text-[11px] text-slate-500 flex items-center justify-between pt-1">
-              <span id="kpiCredFlowSummary">Out: ₹0 | In: ₹0</span>
-              <span class="text-amber-400 font-semibold">Velocity Metric</span>
+              <span id="kpiCredFlowSummary">Paid: ₹0 | Recv: ₹0</span>
+              <span class="text-amber-400 font-semibold">Card Flow</span>
             </div>
           </div>
         </div>
 
         <!-- KPI 5: Cheque / Mandate Bounce Counter -->
-        <div class="bg-navy-900 rounded-2xl border border-navy-700/80 p-4 relative overflow-hidden shadow-sm hover:border-navy-600 transition group">
+        <div class="bg-navy-900 rounded-2xl border border-navy-700 p-4 relative overflow-hidden hover:border-navy-600 transition group">
           <div class="flex items-center justify-between text-xs mb-2">
-            <span class="text-slate-400 font-medium">Bounce & Failure Audit</span>
+            <span class="text-slate-400 font-medium">Bounced / Failed</span>
             <div id="kpiBounceIconWrap" class="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
               <i data-lucide="shield-alert" class="w-4 h-4"></i>
             </div>
@@ -531,7 +547,7 @@
             <div class="flex items-center gap-2">
               <span id="kpiBounceCount" class="text-xl font-bold font-mono text-emerald-400">0 Bounces</span>
             </div>
-            <div id="kpiBounceTag" class="text-xs text-emerald-400 truncate font-medium">Bounce / return marker review</div>
+            <div id="kpiBounceTag" class="text-xs text-emerald-400 truncate font-medium">Cheque / EMI return check</div>
             <div class="text-[11px] text-slate-500 flex items-center justify-between pt-1">
               <span>ACH / NACH / Chq</span>
               <span id="kpiBounceCleanTag" class="text-emerald-400 font-semibold">CLEAN</span>
@@ -542,20 +558,20 @@
       </div>
 
       <!-- ================= 2. MATHEMATICAL BALANCE RECONCILIATION BAR ================= -->
-      <div class="bg-navy-900/90 rounded-2xl border border-navy-700/80 p-4 shadow-sm flex flex-wrap items-center justify-between gap-4">
+      <div class="bg-navy-900 rounded-2xl border border-navy-700 p-4 flex flex-wrap items-center justify-between gap-4">
         <div class="flex items-center gap-3">
-          <div class="w-9 h-9 rounded-xl bg-indigo-500/10 text-indigo-400 flex items-center justify-center">
+          <div class="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center">
             <i data-lucide="calculator" class="w-5 h-5"></i>
           </div>
           <div>
             <div class="flex items-center gap-2">
-              <span class="text-xs font-bold text-white">Live Statement Reconciliation Audit</span>
+              <span class="text-xs font-bold text-white">Balance Math Check</span>
               <span id="reconciledBadge" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                 Awaiting statement upload
               </span>
             </div>
             <p class="text-[11px] text-slate-400">
-              Formula: Opening Balance (<span id="reconcOpenBal" class="text-slate-300 font-mono">₹0</span>) + Total Credits (<span id="reconcCredits" class="text-emerald-400 font-mono">₹0</span>) - Total Debits (<span id="reconcDebits" class="text-rose-400 font-mono">₹0</span>) = Closing Balance (<span id="reconcCloseBal" class="text-slate-200 font-mono">₹0</span>)
+              Start (<span id="reconcOpenBal" class="text-slate-300 font-mono">₹0</span>) + Money In (<span id="reconcCredits" class="text-emerald-400 font-mono">₹0</span>) - Money Out (<span id="reconcDebits" class="text-rose-400 font-mono">₹0</span>) = End (<span id="reconcCloseBal" class="text-slate-200 font-mono">₹0</span>)
             </p>
           </div>
         </div>
@@ -927,6 +943,7 @@
           // Render components
           renderSidebar(data.insights);
           renderKpis(data.insights);
+          renderHumanSummary(data.insights);
           renderReconciliation(data.insights.reconciliation);
           renderCharts(data.chart_cashflow, data.chart_categories);
           updateTabCounts(data.tab_counts);
@@ -1049,6 +1066,50 @@
       // Bounce status
       document.getElementById("bounceStatusText").textContent = bounce.status_text || "0 Bounces • Clean Repayment";
       document.getElementById("sidebarBounceCountBadge").textContent = bounce.bounce_count || 0;
+    }
+
+    // -------------------------------------------------------------
+    // Render Plain-English Human Summary
+    // -------------------------------------------------------------
+    function renderHumanSummary(insights) {
+      const salary = insights.salary_audit || {};
+      const debt = insights.debt_and_emi || {};
+      const bounce = insights.bounce_audit || {};
+      const abb = insights.abb_metrics || {};
+      const meta = insights.metadata || {};
+      const reconc = insights.reconciliation || {};
+
+      const avgSal = Number(salary.avg_monthly_salary || 0);
+      const emi = Number(debt.monthly_obligations || 0);
+      const bounces = Number(bounce.bounce_count || 0);
+      const foir = Number(debt.foir_percentage || 0);
+      const avgBal = Number(abb.overall_abb || 0);
+      const closeBal = Number(meta.closing_balance || 0);
+      const emp = (salary.verified_employers || []).filter(Boolean).join(", ");
+
+      const badge = document.getElementById("humanOverallBadge");
+      if (bounces > 0 || (avgSal > 0 && foir > 60)) {
+        badge.textContent = "Needs Attention";
+        badge.className = "text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20";
+      } else {
+        badge.textContent = "Looks Healthy";
+        badge.className = "text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20";
+      }
+
+      const fmt = (n) => "₹" + Math.round(n).toLocaleString("en-IN");
+      const lines = [
+        avgSal > 0
+          ? `<div class="bg-navy-850 border border-navy-700 rounded-xl p-3"><strong class="text-white">Income:</strong> Monthly salary is around <span class="text-emerald-400 font-semibold">${fmt(avgSal)}</span>${emp ? ` (from ${emp})` : ""}, with ${salary.credits_count || 0} salary credit(s) found.</div>`
+          : `<div class="bg-navy-850 border border-navy-700 rounded-xl p-3"><strong class="text-white">Income:</strong> No regular monthly salary credit was detected in this statement.</div>`,
+        emi > 0
+          ? `<div class="bg-navy-850 border border-navy-700 rounded-xl p-3"><strong class="text-white">Loans / EMIs:</strong> About <span class="text-rose-400 font-semibold">${fmt(emi)}/month</span> goes toward ${debt.lenders_count || 0} active lender(s)${debt.foir_available !== false ? ` (${foir}% of income)` : ""}.</div>`
+          : `<div class="bg-navy-850 border border-navy-700 rounded-xl p-3"><strong class="text-white">Loans / EMIs:</strong> No recurring loan EMI deductions were detected.</div>`,
+        bounces > 0
+          ? `<div class="bg-navy-850 border border-navy-700 rounded-xl p-3"><strong class="text-white">Bounces:</strong> <span class="text-rose-400 font-semibold">${bounces} bounced/failed payment(s)</span> found — open the Bounces tab to review.</div>`
+          : `<div class="bg-navy-850 border border-navy-700 rounded-xl p-3"><strong class="text-white">Bounces:</strong> <span class="text-emerald-400 font-semibold">Clean record</span> — 0 bounced cheques or failed EMI/NACH payments.</div>`,
+        `<div class="bg-navy-850 border border-navy-700 rounded-xl p-3"><strong class="text-white">Balance & Check:</strong> Average daily balance is <span class="text-white font-semibold">${fmt(avgBal)}</span> (Ending: ${fmt(closeBal)}). ${reconc.is_reconciled ? "All statement numbers match 100%." : "Some rows have a balance mismatch — please review."}</div>`
+      ];
+      document.getElementById("humanSummaryBullets").innerHTML = lines.join("");
     }
 
     // -------------------------------------------------------------

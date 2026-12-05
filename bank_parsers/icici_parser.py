@@ -3,8 +3,10 @@
 Supports both ICICI Bank PDF layouts via positioned PDF text (PyMuPDF):
 1. 7-Column Internet Banking Layout:
    S No. | Transaction Date (DD.MM.YYYY) | Cheque Number | Transaction Remarks | Withdrawal | Deposit | Balance
-2. 6-Column e-Statement / iMobile Layout:
-   DATE (DD-MM-YYYY) | MODE** | PARTICULARS | DEPOSITS | WITHDRAWALS | BALANCE (with B/F & TOTAL rows)
+2. 6-Column e-Statement / iMobile Layout (Single & Multi-Account Savings + Linked Current/OD):
+   DATE (DD-MM-YYYY) | MODE** | PARTICULARS | DEPOSITS | WITHDRAWALS | BALANCE
+   Handles negative OD balances formatted as `(-) 41,504.31`, multiple B/F + TOTAL sections,
+   and single-line Sweep rows without narration wrap leakage.
 """
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ _DATE_DASH_RE = re.compile(r"^\d{2}-\d{2}-\d{4}$")
 _AMOUNT_RE = re.compile(r"^\d[\d,]*\.\d{2}$")
 _FOOTER_MARKERS = {
     "sincerly", "sincerely", "legends", "www.icici.bank.in", "www.icicibank.com",
-    "never", "share", "this", "team", "dial",
+    "never", "share", "this", "team", "dial", "privilege", "-banking", "banking",
 }
 
 
@@ -49,16 +51,17 @@ def _extract_metadata(doc, metadata: dict) -> None:
     p0_text = doc[0].get_text("text") if len(doc) > 0 else ""
     full_text = "\n".join(page.get_text("text") for page in doc)
 
-    # Account number (handles both 7-col and 6-col wording)
-    acc = re.search(
+    # Account numbers (collects Savings + Linked Current/OD if multiple exist)
+    accs = re.findall(
         r"(?:Saving|Savings|Current|Salary)?\s*Account\s+(?:no\.?|Number\s*:?)\s*(\d{9,18})",
         full_text,
         re.I,
     )
-    if not acc:
-        acc = re.search(r"Savings\s+A/c\s+(\d{9,18})", p0_text, re.I)
-    if acc:
-        metadata["account_no"] = acc.group(1).strip()
+    if not accs:
+        accs = re.findall(r"(?:Savings|Current)\s+A/c\s+(\d{9,18})", p0_text, re.I)
+    unique_accs = list(dict.fromkeys(a.strip() for a in accs if a.strip()))
+    if unique_accs:
+        metadata["account_no"] = " / ".join(unique_accs)
 
     # Customer ID & IFSC
     cust = re.search(r"Cust\s*ID\s*:\s*(\d{6,15})", p0_text, re.I)
@@ -79,7 +82,7 @@ def _extract_metadata(doc, metadata: dict) -> None:
     if br_m:
         metadata["branch"] = br_m.group(1).strip().rstrip(",")
 
-    # Borrower Name on Page 1 (handles both y=115..155 and y=155..185 layouts)
+    # Borrower Name on Page 1
     if len(doc) > 0:
         p0_words = doc[0].get_text("words")
         name_lines = {}
@@ -94,7 +97,7 @@ def _extract_metadata(doc, metadata: dict) -> None:
                 and re.match(r"^(?:MR\.?|MRS\.?|MS\.?|MISS)?\s*[A-Z][A-Z\s\.]{3,45}$", cand)
                 and not any(
                     bad in cand
-                    for bad in ("STATEMENT", "ACCOUNT", "ICICI", "MHW1", "WBF", "SUMMARY")
+                    for bad in ("STATEMENT", "ACCOUNT", "ICICI", "MHW1", "WBF", "SUMMARY", "PRIVILEGE")
                 )
             ):
                 metadata["borrower_name"] = cand
@@ -154,7 +157,7 @@ def _parse_7col_page(page, metadata, categorize_fn, date_parser) -> list[dict]:
             else:
                 debit = amount
 
-        if balance <= 0 or (debit <= 0 and credit <= 0):
+        if balance == 0 and debit <= 0 and credit <= 0:
             continue
 
         narration_parts = []
@@ -197,45 +200,43 @@ def _parse_7col_page(page, metadata, categorize_fn, date_parser) -> list[dict]:
     return page_records
 
 
-def _parse_6col_page(page, metadata, categorize_fn, date_parser) -> tuple[list[dict], Optional[float]]:
-    """Parses 6-column ICICI e-Statement pages (DATE | MODE** | PARTICULARS | DEPOSITS | WITHDRAWALS | BALANCE)."""
+def _parse_6col_page(page, metadata, categorize_fn, date_parser) -> tuple[list[dict], list[float]]:
+    """Parses 6-column ICICI e-Statement pages (including negative OD balances & multi-account sections)."""
     words = page.get_text("words")
     date_words = [
         w for w in words if w[0] < 75 and _DATE_DASH_RE.fullmatch(w[4].strip())
     ]
     date_words.sort(key=lambda w: (w[1], w[0]))
     if not date_words:
-        return [], None
+        return [], []
 
-    hdr_bottom_y = max(
-        (
-            w[3]
-            for w in words
-            if w[1] < date_words[0][1]
-            and w[4].strip()
-            in ("DATE", "MODE**", "PARTICULARS", "DEPOSITS", "WITHDRAWALS", "BALANCE")
-        ),
-        default=0.0,
-    )
-
-    footer_candidates = [
-        w[1]
-        for w in words
-        if w[1] > date_words[-1][1]
-        and (
-            (w[4].strip() == "TOTAL" and 140 <= w[0] <= 190)
-            or (w[4].strip() == "Page" and w[0] > 480)
-            or (w[4].strip() == "Account" and w[0] < 60)
-        )
+    # Collect all section headers ("DATE / MODE** / PARTICULARS / DEPOSITS / WITHDRAWALS / BALANCE")
+    section_headers = [
+        w for w in words
+        if w[4].strip() in ("DATE", "MODE**", "PARTICULARS", "DEPOSITS", "WITHDRAWALS", "BALANCE")
     ]
-    footer_y = min(footer_candidates, default=page.rect.height + 1)
+    # Hard section boundaries ("Statement of Transactions In ...", "TOTAL", "Account Related...", "Page X of Y")
+    section_banners = [
+        w[1] for w in words
+        if (w[4].strip() == "Statement" and w[0] < 50)
+        or (w[4].strip() == "TOTAL" and 140 <= w[0] <= 190)
+        or (w[4].strip() == "Account" and w[0] < 60)
+        or (w[4].strip() == "Page" and w[0] > 480)
+    ]
 
-    bf_balance = None
-    bf_bottom_y = 0.0
-    page_records = []
+    bf_balances: list[float] = []
+    page_records: list[dict] = []
 
     for idx, date_word in enumerate(date_words):
         y = date_word[1]
+
+        # Nearest table header above this row
+        hdr_bottom_y = max(
+            (w[3] for w in section_headers if w[1] < y),
+            default=0.0,
+        )
+
+        # Amounts on the date baseline (including negative sign `(-)` or `-()` in balance column)
         row_amounts = [
             w
             for w in words
@@ -243,35 +244,63 @@ def _parse_6col_page(page, metadata, categorize_fn, date_parser) -> tuple[list[d
             and _AMOUNT_RE.fullmatch(w[4].replace(",", ""))
             and w[0] > 350
         ]
+        neg_markers = [
+            w
+            for w in words
+            if abs(w[1] - y) <= 3.0
+            and w[0] >= 515
+            and w[4].strip() in ("(-)", "-()", "-")
+        ]
+        is_neg_balance = len(neg_markers) > 0
+
         debit = credit = balance = 0.0
         for word in row_amounts:
             amount = float(word[4].replace(",", ""))
             x0 = word[0]
             if x0 >= 520:
-                balance = amount
+                balance = -amount if is_neg_balance else amount
             elif x0 >= 440:
                 debit = amount
             elif x0 >= 360:
                 credit = amount
 
-        # Brought Forward (B/F) opening balance row on Page 1
+        # Brought Forward (B/F) opening balance row (starts an account section)
         bf_words = [
             w
             for w in words
             if abs(w[1] - y) <= 2.5 and w[4].strip() == "B/F" and 150 <= w[0] <= 200
         ]
         if bf_words and debit == 0.0 and credit == 0.0:
-            bf_balance = balance
-            bf_bottom_y = max(w[3] for w in bf_words) + 0.5
+            bf_balances.append(balance)
             continue
 
-        # Multi-line narration starts ~10.6pt above the date baseline and ends ~8.7pt below
-        row_top = max(hdr_bottom_y + 0.5, bf_bottom_y, y - 11.5)
-        next_y = (date_words[idx + 1][1] - 11.5) if idx + 1 < len(date_words) else footer_y
-        if next_y <= row_top:
-            next_y = footer_y
+        # Lower bound of any B/F row immediately above this row
+        prev_bf_bottom = max(
+            (w[3] + 0.5 for w in words if w[1] < y and w[4].strip() == "B/F" and 150 <= w[0] <= 200),
+            default=0.0,
+        )
 
-        if balance <= 0 and debit <= 0 and credit <= 0:
+        row_top = max(hdr_bottom_y + 0.5, prev_bf_bottom, y - 11.5)
+
+        # Check if next row has a wrapped line above its date baseline or is a single-line Sweep/B/F row
+        next_has_preline = True
+        if idx + 1 < len(date_words):
+            ny = date_words[idx + 1][1]
+            above_next = [
+                w[4].strip() for w in words
+                if (ny - 11.5) <= w[1] < (ny - 2.5) and w[0] >= 150
+            ]
+            if not above_next:
+                next_has_preline = False
+
+        next_offset = 11.2 if next_has_preline else 3.0
+        next_date_top = (date_words[idx + 1][1] - next_offset) if idx + 1 < len(date_words) else (page.rect.height + 1)
+        next_banner_top = min((by - 2.0 for by in section_banners if by > y), default=page.rect.height + 1)
+        next_y = min(next_date_top, next_banner_top)
+        if next_y <= row_top:
+            next_y = next_banner_top
+
+        if debit <= 0 and credit <= 0:
             continue
 
         narration_parts = []
@@ -279,11 +308,13 @@ def _parse_6col_page(page, metadata, categorize_fn, date_parser) -> tuple[list[d
         for word in words:
             x0, y0, _x1, _y1, value = word[:5]
             value = value.strip()
-            if y0 < row_top or y0 >= next_y or y0 >= footer_y:
+            if y0 < row_top or y0 >= next_y:
                 continue
             if x0 < 72:
                 continue
-            if x0 >= 360 and _AMOUNT_RE.fullmatch(value.replace(",", "")):
+            if x0 >= 360 and (_AMOUNT_RE.fullmatch(value.replace(",", "")) or value in ("(-)", "-()", "-")):
+                continue
+            if value in ("(-)", "-()") and x0 >= 515:
                 continue
             if 72 <= x0 < 155:
                 mode_parts.append((round(y0, 1), x0, value))
@@ -321,7 +352,7 @@ def _parse_6col_page(page, metadata, categorize_fn, date_parser) -> tuple[list[d
             "category": category,
         })
 
-    return page_records, bf_balance
+    return page_records, bf_balances
 
 
 def parse_icici_pdf(
@@ -348,7 +379,7 @@ def parse_icici_pdf(
         "total_deposits": 0.0,
     }
     records = []
-    bf_opening = None
+    all_bf_balances: list[float] = []
     doc = None
     try:
         if isinstance(pdf_source, (bytes, bytearray)):
@@ -360,6 +391,8 @@ def parse_icici_pdf(
                 raise ValueError("ICICI Bank PDF is password protected or password is incorrect")
 
         _extract_metadata(doc, metadata)
+        if "/" in metadata["account_no"]:
+            metadata["account_type"] = "Savings + Current/OD Linked"
 
         for page in doc:
             page_text = page.get_text("text")
@@ -368,18 +401,18 @@ def parse_icici_pdf(
                 or ("DEPOSITS" in page_text and "WITHDRAWALS" in page_text and "PARTICULARS" in page_text)
             )
             if is_6col:
-                page_recs, bf = _parse_6col_page(page, metadata, categorize_fn, date_parser)
-                if bf is not None and bf_opening is None:
-                    bf_opening = bf
+                page_recs, bfs = _parse_6col_page(page, metadata, categorize_fn, date_parser)
+                all_bf_balances.extend(bfs)
                 records.extend(page_recs)
             else:
                 records.extend(_parse_7col_page(page, metadata, categorize_fn, date_parser))
 
         if records:
             first = records[0]
+            # Sum all B/F balances (handles both single-account and Savings + Current/OD multi-account PDFs)
             metadata["opening_balance"] = (
-                round(bf_opening, 2)
-                if bf_opening is not None
+                round(sum(all_bf_balances), 2)
+                if all_bf_balances
                 else round(first["balance"] + first["debit"] - first["credit"], 2)
             )
             metadata["closing_balance"] = records[-1]["balance"]

@@ -18,35 +18,17 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
 from analyzer_engine import (
-    DB_PATH,
     init_db,
     clear_db,
     detect_bank_format,
     diagnose_pdf,
-    parse_federal_pdf,
-    parse_uco_bank_pdf,
-    parse_hdfc_pdf,
-    parse_axis_pdf,
-    parse_idfc_pdf,
-    parse_sbi_pdf,
-    parse_icici_pdf,
-    parse_canara_pdf,
-    parse_standard_chartered_pdf,
-    parse_universal_pdf,
     compute_underwriting_insights,
     save_statement_to_db,
     tag_recurring_salary,
     auto_categorize_with_ai,
-    clean_amount,
-    parse_canara_pdf,
-    parse_bob_pdf,
-    parse_pnb_pdf,
-    parse_kotak_pdf,
-    parse_jana_pdf,
-    parse_rbl_pdf,
-    parse_cbi_pdf,
-    parse_yes_pdf,
 )
+from bank_parsers import PARSER_ROUTES, parse_statement_pdf
+from core.database import get_db_conn
 from export_service import create_excel_report, create_los_json
 
 _env_path = os.path.join(os.path.dirname(__file__), ".env")
@@ -88,14 +70,6 @@ os.makedirs(TEMPLATES_DIR, exist_ok=True)
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-def get_db_conn():
-    conn = sqlite3.connect(DB_PATH, timeout=30.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
-    return conn
-
-
 SESSION_COOKIE_NAME = "bsa_session_id"
 _VALID_SID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
 
@@ -116,6 +90,22 @@ async def session_isolation_middleware(request: Request, call_next):
             max_age=60 * 60 * 24 * 30,
         )
     return response
+
+
+@app.get("/api/health")
+def health_check():
+    try:
+        conn = get_db_conn()
+        conn.execute("SELECT 1")
+        conn.close()
+        db_status = "ok"
+    except Exception as exc:
+        db_status = f"error: {exc}"
+    return {
+        "status": "ok" if db_status == "ok" else "degraded",
+        "database": db_status,
+        "parsers_registered": len(PARSER_ROUTES),
+    }
 
 
 @app.get("/api/statements")
@@ -463,45 +453,7 @@ async def upload_statement(
                 }
                 
             bank_name = detection.get("detected_bank", "Generic")
-            
-            if "UCO" in bank_name:
-                records, metadata = parse_uco_bank_pdf(content, password=password)
-            elif "Federal" in bank_name:
-                records, metadata = parse_federal_pdf(content, password=password)
-            elif "SBI" in bank_name or "STATE BANK" in bank_name:
-                records, metadata = parse_sbi_pdf(content, password=password)
-            elif "Axis" in bank_name:
-                records, metadata = parse_axis_pdf(content, password=password)
-            elif "HDFC" in bank_name:
-                records, metadata = parse_hdfc_pdf(content, password=password)
-            elif "IDFC" in bank_name:
-                records, metadata = parse_idfc_pdf(content, password=password)
-            elif "ICICI" in bank_name:
-                records, metadata = parse_icici_pdf(content, password=password)
-            elif "Canara" in bank_name:
-                records, metadata = parse_canara_pdf(content, password=password)
-            elif "Baroda" in bank_name:
-                records, metadata = parse_bob_pdf(content, password=password)
-            elif "Punjab National" in bank_name or "PNB" in bank_name:
-                records, metadata = parse_pnb_pdf(content, password=password)
-            elif "Standard Chartered" in bank_name:
-                records, metadata = parse_standard_chartered_pdf(content, password=password)
-            elif "Kotak" in bank_name:
-                records, metadata = parse_kotak_pdf(content, password=password)
-            elif "Jana" in bank_name:
-                records, metadata = parse_jana_pdf(content, password=password)
-            elif "RBL" in bank_name:
-                records, metadata = parse_rbl_pdf(content, password=password)
-            elif "Central Bank" in bank_name:
-                records, metadata = parse_cbi_pdf(content, password=password)
-            elif "YES Bank" in bank_name:
-                records, metadata = parse_yes_pdf(content, password=password)
-            else:
-                records, metadata = parse_universal_pdf(content, password=password, detected_bank=bank_name)
-            
-
-            if not records:
-                records, metadata = parse_universal_pdf(content, password=password, detected_bank=bank_name)
+            records, metadata = parse_statement_pdf(content, bank_name=bank_name, password=password)
 
             if not records:
                 diag = diagnose_pdf(content, password=password)

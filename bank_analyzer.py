@@ -14,19 +14,11 @@ import pandas as pd
 
 from analyzer_engine import (
     detect_bank_format,
-    parse_federal_pdf,
-    parse_uco_bank_pdf,
-    parse_hdfc_pdf,
-    parse_axis_pdf,
-    parse_idfc_pdf,
-    parse_sbi_pdf,
-    parse_icici_pdf,
-    parse_standard_chartered_pdf,
-    parse_universal_pdf,
     tag_recurring_salary,
     auto_categorize_with_ai,
     compute_underwriting_insights,
 )
+from bank_parsers import parse_statement_pdf
 
 
 def parse_any(path, password=None):
@@ -37,27 +29,7 @@ def parse_any(path, password=None):
         raise ValueError(f"{path}: password protected / wrong password")
     bank = det.get("detected_bank", "Generic")
 
-    if "UCO" in bank:
-        recs, meta = parse_uco_bank_pdf(content, password=password)
-    elif "Federal" in bank:
-        recs, meta = parse_federal_pdf(content, password=password)
-    elif "SBI" in bank:
-        recs, meta = parse_sbi_pdf(content, password=password)
-    elif "Axis" in bank:
-        recs, meta = parse_axis_pdf(content, password=password)
-    elif "HDFC" in bank:
-        recs, meta = parse_hdfc_pdf(content, password=password)
-    elif "IDFC" in bank:
-        recs, meta = parse_idfc_pdf(content, password=password)
-    elif "ICICI" in bank:
-        recs, meta = parse_icici_pdf(content, password=password)
-    elif "Standard Chartered" in bank:
-        recs, meta = parse_standard_chartered_pdf(content, password=password)
-    else:
-        recs, meta = parse_universal_pdf(content, password=password, detected_bank=bank)
-
-    if not recs:
-        recs, meta = parse_universal_pdf(content, password=password, detected_bank=bank)
+    recs, meta = parse_statement_pdf(content, bank_name=bank, password=password)
     recs = tag_recurring_salary(recs)
     return auto_categorize_with_ai(recs), meta
 

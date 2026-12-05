@@ -44,78 +44,7 @@ try:
 except ImportError:
     GENAI_AVAILABLE = False
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "bank_statement.db")
-
-def init_db(db_path=DB_PATH):
-    conn = sqlite3.connect(db_path, timeout=30.0)
-    c = conn.cursor()
-    c.execute("PRAGMA journal_mode=WAL;")
-    c.execute("PRAGMA busy_timeout=5000;")
-    c.execute("""
-    CREATE TABLE IF NOT EXISTS statements (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        session_id TEXT DEFAULT '',
-        bank TEXT,
-        borrower_name TEXT,
-        account_no TEXT,
-        branch TEXT,
-        sol_id TEXT,
-        ifsc TEXT,
-        cust_id TEXT,
-        email TEXT,
-        mobile TEXT,
-        account_type TEXT,
-        period TEXT,
-        opening_balance REAL,
-        closing_balance REAL,
-        total_withdrawals REAL,
-        total_deposits REAL,
-        abb REAL,
-        reconciled INTEGER DEFAULT 1,
-        filename TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )
-    """)
-
-    c.execute("PRAGMA table_info(statements)")
-    stmt_cols = [col[1] for col in c.fetchall()]
-    if "session_id" not in stmt_cols:
-        c.execute("ALTER TABLE statements ADD COLUMN session_id TEXT DEFAULT ''")
-    
-    c.execute("PRAGMA table_info(transactions)")
-    cols = [col[1] for col in c.fetchall()]
-    if not cols:
-        c.execute("""
-        CREATE TABLE transactions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            session_id TEXT DEFAULT '',
-            bank TEXT,
-            account_no TEXT,
-            txn_date TEXT,
-            iso_date TEXT,
-            narration TEXT,
-            debit REAL,
-            credit REAL,
-            balance REAL,
-            category TEXT,
-            sub_category TEXT
-        )
-        """)
-    else:
-        if "session_id" not in cols:
-            c.execute("ALTER TABLE transactions ADD COLUMN session_id TEXT DEFAULT ''")
-        if "account_no" not in cols:
-            c.execute("ALTER TABLE transactions ADD COLUMN account_no TEXT")
-        if "iso_date" not in cols:
-            c.execute("ALTER TABLE transactions ADD COLUMN iso_date TEXT")
-        if "sub_category" not in cols:
-            c.execute("ALTER TABLE transactions ADD COLUMN sub_category TEXT")
-
-    c.execute("CREATE INDEX IF NOT EXISTS idx_statements_session ON statements(session_id)")
-    c.execute("CREATE INDEX IF NOT EXISTS idx_transactions_session ON transactions(session_id)")
-            
-    conn.commit()
-    conn.close()
+from core.database import DB_PATH, init_db, clear_db, save_statement_to_db
 
 MONTH_MAP = {
     'jan': '01', 'feb': '02', 'mar': '03', 'apr': '04', 'may': '05', 'jun': '06',
@@ -348,16 +277,45 @@ def tag_recurring_salary(records, min_amount=10000, tol=0.35):
             records[i]["category"] = "SALARY" if cat == "GENERAL" else f"{cat}, SALARY"
     return records
 
+def _genai_generate_json(api_key: str, model_name: str, contents: str, temperature: float = 0.0):
+    """Call Gemini API, auto-retrying with Vertex AI Express Mode for AQ.* keys if needed."""
+    cfg = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        temperature=temperature,
+    )
+    use_vertex_env = os.environ.get("GOOGLE_GENAI_USE_VERTEXAI", "").strip().lower() in ("1", "true", "yes")
+    modes = [True] if use_vertex_env else ([False, True] if api_key.startswith("AQ.") else [False])
+    last_err = None
+    for vertex_mode in modes:
+        try:
+            client = genai.Client(api_key=api_key, vertexai=vertex_mode)
+            return client.models.generate_content(model=model_name, contents=contents, config=cfg)
+        except Exception as exc:
+            last_err = exc
+            msg = str(exc).upper()
+            if "401" in msg or "UNAUTHENTICATED" in msg or "ACCESS_TOKEN_TYPE_UNSUPPORTED" in msg:
+                continue
+            raise
+    if last_err:
+        raise last_err
+    return None
+
+
 def auto_categorize_with_ai(records):
     if not GENAI_AVAILABLE or not os.environ.get("GEMINI_API_KEY") or not records:
         return records
 
     unique_patterns = {}
     for idx, r in enumerate(records):
+        amt = max(float(r.get("credit") or 0), float(r.get("debit") or 0))
+        cat = str(r.get("category") or "GENERAL").upper()
+        # Rules already tagged specific categories; only send unknown >= ₹500 patterns to AI
+        if amt < 500 or cat not in ("GENERAL", "TRANSFER", "OTHER", ""):
+            continue
         narr = str(r.get("narration", "")).strip()
         sig = re.sub(r'\d+', '#', narr)[:80]
         direction = "CR" if float(r.get("credit") or 0) > 0 else "DR"
-        amt_bucket = "HIGH" if max(float(r.get("credit") or 0), float(r.get("debit") or 0)) >= 5000 else "LOW"
+        amt_bucket = "HIGH" if amt >= 5000 else "LOW"
         key = (sig, direction, amt_bucket)
         
         if key not in unique_patterns:
@@ -375,6 +333,9 @@ def auto_categorize_with_ai(records):
             unique_patterns[key]["dates"].append(str(r.get("txn_date", "")))
         unique_patterns[key]["row_indices"].append(idx)
 
+    if not unique_patterns:
+        return records
+
     payload = [
         {
             "id": v["pattern_id"],
@@ -384,7 +345,7 @@ def auto_categorize_with_ai(records):
             "frequency": v["count"],
             "sample_dates": v["dates"]
         }
-        for v in list(unique_patterns.values())[:150]
+        for v in list(unique_patterns.values())[:120]
     ]
 
     prompt = f"""You are an Indian Banking & Credit Underwriting AI classifier.
@@ -409,15 +370,8 @@ Return ONLY a JSON array of objects:
 
     try:
         model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
-        client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
-        response = client.models.generate_content(
-            model=model_name,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0.0
-            )
-        )
+        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        response = _genai_generate_json(api_key, model_name, prompt, temperature=0.0)
         if response and response.text:
             predictions = {item["id"]: item for item in json.loads(response.text)}
             for v in unique_patterns.values():
@@ -689,730 +643,13 @@ def parse_icici_pdf(pdf_source, password=None):
         date_parser=parse_iso_date
     )
 
-def parse_canara_pdf(pdf_source, password=None):
-    """
-    Precision Multi-Page Parser for Canara Bank ePassbook Statements.
-    Extracts all transactions across multi-page blocks with exact 0-variance reconciliation.
-    """
-    metadata = {
-        "bank": "Canara Bank",
-        "borrower_name": "Canara Account Holder",
-        "account_no": "",
-        "branch": "Canara Bank Branch",
-        "sol_id": "",
-        "ifsc": "CNRB0000000",
-        "cust_id": "",
-        "email": "",
-        "mobile": "",
-        "account_type": "Savings Account",
-        "period": "",
-        "opening_balance": 0.0,
-        "closing_balance": 0.0,
-        "total_withdrawals": 0.0,
-        "total_deposits": 0.0
-    }
+from bank_parsers.canara_parser import parse_canara_pdf
+from bank_parsers.bob_parser import parse_bob_pdf
+from bank_parsers.pnb_parser import parse_pnb_pdf
+from bank_parsers.kotak_parser import parse_kotak_pdf
+from bank_parsers.jana_parser import parse_jana_pdf
+from bank_parsers.rbl_parser import parse_rbl_pdf
 
-    full_text = ""
-    try:
-        doc = pymupdf.open(stream=pdf_source if isinstance(pdf_source, bytes) else None,
-                           filename=pdf_source if isinstance(pdf_source, str) else None)
-        if doc.is_encrypted and password:
-            doc.authenticate(password)
-
-        p0_text = doc[0].get_text()
-
-        acc_m = re.search(r'Statement for A/c\s+([X0-9]+)', p0_text, re.I)
-        if acc_m:
-            metadata["account_no"] = acc_m.group(1).strip()
-
-        per_m = re.search(r'between\s+([0-9A-Za-z-]+)\s+and\s+([0-9A-Za-z-]+)', p0_text, re.I)
-        if per_m:
-            metadata["period"] = f"{per_m.group(1)} to {per_m.group(2)}"
-
-        name_m = re.search(r'Name\s+([A-Z\s\.]{3,40}?)\n', p0_text)
-        if name_m:
-            metadata["borrower_name"] = name_m.group(1).strip()
-
-        mob_m = re.search(r'Phone\s+([+0-9]+)', p0_text)
-        if mob_m:
-            metadata["mobile"] = mob_m.group(1).strip()
-
-        ifsc_m = re.search(r'\b(CNRB0[A-Z0-9]{6})\b', p0_text)
-        if ifsc_m:
-            metadata["ifsc"] = ifsc_m.group(1).strip()
-
-        br_m = re.search(r'Branch Name\s+(.+?)(?=\nProduct Code|\nIFSC)', p0_text, re.S)
-        if br_m:
-            metadata["branch"] = br_m.group(1).replace('\n', ' ').strip()
-
-        prod_m = re.search(r'Product Name\s+(.+?)(?=\nIFSC Code|\nDate)', p0_text, re.S)
-        if prod_m:
-            metadata["account_type"] = prod_m.group(1).replace('\n', ' ').strip()
-
-        open_m = re.search(r'Opening Balance\s+([\d,]+\.\d{2})', p0_text)
-        if open_m:
-            metadata["opening_balance"] = clean_amount(open_m.group(1))
-
-        for page in doc:
-            full_text += "\n" + page.get_text()
-        doc.close()
-    except Exception as e:
-        print(f"Canara Metadata error: {e}")
-
-    date_pat = re.compile(r'^(\d{2}-\d{2}-\d{4})$')
-    amt_pat = re.compile(r'\b[\d,]+\.\d{2}\b')
-
-    ignore_prefixes = (
-        "Statement for A/c", "Customer Id", "Name", "Phone", "Address",
-        "Branch Code", "Branch Name", "Product Code", "Product Name", "IFSC Code",
-        "Date Particulars", "Opening Balance", "page ", "DISCLAIMER", "UNLESS THE",
-        "DISCREPANCY", "ENTRIES IN", "CONSTITUENT", "BEWARE OF", "IMB USERS",
-        "ANYINFORMATION", "COMETHROUGH", "CODE OR", "www.canarabank", "CHANGE IN",
-        "INFORMED TO", "DO NOT SHARE", "EMAILS ETC", "Details of", "The Banking",
-        "10/3/8", "Bangalore-", "E-mail:", "ARE YOU A", "CHANNEL TO",
-        "COMPUTER OUTPUT", "----", "Closing Balance", "END OF STATEMENT"
-    )
-
-    lines = [l.strip() for l in full_text.split('\n') if l.strip()]
-    txn_blocks = []
-    curr_date = None
-    curr_lines = []
-
-    for l in lines:
-        if any(l.startswith(p) for p in ignore_prefixes):
-            continue
-        if date_pat.match(l):
-            if curr_date and curr_lines:
-                txn_blocks.append((curr_date, curr_lines))
-            curr_date = l
-            curr_lines = []
-        elif curr_date:
-            curr_lines.append(l)
-
-    if curr_date and curr_lines:
-        txn_blocks.append((curr_date, curr_lines))
-
-    records = []
-    prev_bal = metadata["opening_balance"]
-
-    for txn_date, blines in txn_blocks:
-        text = " ".join(blines)
-        nums = amt_pat.findall(text)
-        if len(nums) < 2:
-            continue
-
-        bal = clean_amount(nums[-1])
-        amt = clean_amount(nums[-2])
-
-        narr = amt_pat.sub('', text)
-        narr = re.sub(r'Chq:\s*\S+', '', narr)
-        narr = re.sub(r'\s+', ' ', narr).strip()
-
-        diff = round(bal - prev_bal, 2)
-        if abs(diff - amt) < 0.05:
-            credit, debit = amt, 0.0
-        elif abs(diff + amt) < 0.05:
-            credit, debit = 0.0, amt
-        elif diff > 0:
-            credit, debit = amt, 0.0
-        else:
-            credit, debit = 0.0, amt
-
-        prev_bal = bal
-        records.append({
-            "bank": "Canara Bank",
-            "account_no": metadata["account_no"],
-            "txn_date": txn_date,
-            "iso_date": parse_iso_date(txn_date),
-            "narration": narr,
-            "debit": debit,
-            "credit": credit,
-            "balance": bal,
-            "category": categorize_transaction(narr, debit, credit)
-        })
-
-    if records:
-        metadata["closing_balance"] = records[-1]["balance"]
-        metadata["total_withdrawals"] = round(sum(r["debit"] for r in records), 2)
-        metadata["total_deposits"] = round(sum(r["credit"] for r in records), 2)
-        _fill_period_from_records(metadata, records)
-
-    return records, metadata
-
-def parse_bob_pdf(pdf_source, password=None):
-    """
-    Precision Multi-Page Parser for Bank of Baroda Statements.
-    Uses continuous Sr.No + Date boundary matching across all pages to guarantee
-    all 354 transactions are extracted with exact 0.00 variance reconciliation.
-    """
-    metadata = {
-        "bank": "Bank of Baroda",
-        "borrower_name": "BoB Account Holder",
-        "account_no": "",
-        "branch": "Bank of Baroda Branch",
-        "sol_id": "",
-        "ifsc": "BARB0000000",
-        "cust_id": "",
-        "email": "",
-        "mobile": "",
-        "account_type": "Savings Account",
-        "period": "",
-        "opening_balance": 0.0,
-        "closing_balance": 0.0,
-        "total_withdrawals": 0.0,
-        "total_deposits": 0.0
-    }
-
-    full_text = ""
-    try:
-        doc = pymupdf.open(stream=pdf_source if isinstance(pdf_source, bytes) else None,
-                           filename=pdf_source if isinstance(pdf_source, str) else None)
-        if doc.is_encrypted and password:
-            doc.authenticate(password)
-        p0_text = doc[0].get_text()
-
-        name_m = re.search(r'Name:\s*([^\n\r]+)', p0_text, re.I)
-        if name_m:
-            metadata["borrower_name"] = name_m.group(1).strip()
-
-        acc_m = re.search(r'Account Number:\s*([0-9]+)', p0_text, re.I)
-        if acc_m:
-            metadata["account_no"] = acc_m.group(1).strip()
-
-        mob_m = re.search(r'Tel No:\s*([0-9+]+)', p0_text, re.I)
-        if mob_m:
-            metadata["mobile"] = mob_m.group(1).strip()
-
-        br_m = re.search(r'Branch:\s*([^\n\r]+)', p0_text, re.I)
-        if br_m:
-            metadata["branch"] = br_m.group(1).strip()
-
-        for page in doc:
-            full_text += "\n" + page.get_text()
-        doc.close()
-    except Exception as e:
-        print(f"BoB Metadata error: {e}")
-
-    records = []
-    matches = list(re.finditer(r'(?m)(?:^|\s)(\d{1,4})\s+(\d{2}-\d{2}-\d{4})\s+', full_text))
-
-    for idx, m in enumerate(matches):
-        txn_date = m.group(2).strip()
-        start_pos = m.end()
-        end_pos = matches[idx + 1].start() if idx + 1 < len(matches) else len(full_text)
-        chunk = full_text[start_pos:end_pos]
-
-        chunk = re.sub(r'Unless the constituent notifies.*?signature', ' ', chunk, flags=re.S | re.I)
-        chunk = re.sub(r'This Is a computer generated.*?signature', ' ', chunk, flags=re.S | re.I)
-        chunk = re.sub(r'Sr\.?\s*No\.?\s+Txn\.?\s*Date.*?Balance', ' ', chunk, flags=re.S | re.I)
-        chunk = re.sub(r'\s+', ' ', chunk).strip()
-
-        m_end = re.search(
-            r'\b(?:([DC])\s+([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s+([DC]))\s+([\d,]+(?:\.\d{1,2})?)\s*$',
-            chunk
-        )
-        if not m_end:
-            continue
-
-        flag = m_end.group(1) or m_end.group(4)
-        amt = clean_amount(m_end.group(2) or m_end.group(3))
-        bal = clean_amount(m_end.group(5))
-        narr = chunk[:m_end.start()].strip()
-
-        credit = amt if flag == "C" else 0.0
-        debit = amt if flag == "D" else 0.0
-
-        records.append({
-            "bank": "Bank of Baroda",
-            "account_no": metadata["account_no"],
-            "txn_date": txn_date,
-            "iso_date": parse_iso_date(txn_date),
-            "narration": narr,
-            "debit": debit,
-            "credit": credit,
-            "balance": bal,
-            "category": categorize_transaction(narr, debit, credit)
-        })
-
-    if records:
-        first = records[0]
-        metadata["opening_balance"] = round(first["balance"] + first["debit"] - first["credit"], 2)
-        metadata["closing_balance"] = records[-1]["balance"]
-        metadata["total_withdrawals"] = round(sum(r["debit"] for r in records), 2)
-        metadata["total_deposits"] = round(sum(r["credit"] for r in records), 2)
-        _fill_period_from_records(metadata, records)
-
-    return records, metadata
-
-def parse_pnb_pdf(pdf_source, password=None):
-    metadata = {
-        "bank": "Punjab National Bank",
-        "borrower_name": "PNB Account Holder",
-        "account_no": "",
-        "branch": "PNB Branch",
-        "sol_id": "",
-        "ifsc": "PUNB0000000",
-        "cust_id": "",
-        "email": "",
-        "mobile": "",
-        "account_type": "Savings Account",
-        "period": "",
-        "opening_balance": 0.0,
-        "closing_balance": 0.0,
-        "total_withdrawals": 0.0,
-        "total_deposits": 0.0
-    }
-
-    raw_text = ""
-    try:
-        doc = pymupdf.open(stream=pdf_source if isinstance(pdf_source, bytes) else None,
-                           filename=pdf_source if isinstance(pdf_source, str) else None)
-        if doc.is_encrypted and password:
-            doc.authenticate(password)
-        p0_text = doc[0].get_text()
-
-        br_m = re.search(r'Branch Name:\s*([^\n\r]+)', p0_text, re.I)
-        if br_m:
-            metadata["branch"] = br_m.group(1).strip()
-
-        ifsc_m = re.search(r'IFSC:\s*([A-Z0-9]+)', p0_text, re.I)
-        if ifsc_m:
-            metadata["ifsc"] = ifsc_m.group(1).strip()
-
-        name_m = re.search(r'Customer Name:\s*([^\n\r]+)', p0_text, re.I)
-        if name_m:
-            metadata["borrower_name"] = name_m.group(1).strip()
-
-        acc_m = re.search(r'Statement of Account:\s*([0-9]+)', p0_text, re.I)
-        if acc_m:
-            metadata["account_no"] = acc_m.group(1).strip()
-
-        per_m = re.search(r'For Period:\s*([0-9-]+)\s*to\s*([0-9-]+)', p0_text, re.I)
-        if per_m:
-            metadata["period"] = f"{per_m.group(1)} to {per_m.group(2)}"
-
-        for page in doc:
-            raw_text += "\n" + page.get_text()
-        doc.close()
-    except Exception as e:
-        print(f"PNB Metadata error: {e}")
-
-    raw_text = re.sub(r'Date:\s*\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2}:\d{2}\s+Page\s+\d+', ' ', raw_text)
-    raw_text = re.sub(r'\*\*\*Generated through PNB ONE\*\*\*.*?Inter Sol\(##\)', ' ', raw_text, flags=re.S)
-    raw_text = re.sub(r'QAB:Quarterly Average Balances.*?SALE', ' ', raw_text, flags=re.S)
-
-    txn_pat = re.compile(r'(?m)^(\d{2}/\d{2}/\d{4})\s+(?:(\S+)\s+)?([\d,]+\.\d{1,2})\s+(CR|DR)\s+([\d,]+\.\d{1,2})\s*(.*)$')
-    matches = list(txn_pat.finditer(raw_text))
-
-    records_rev = []
-    for idx, m in enumerate(matches):
-        dt, inst_id, amt_s, typ, bal_s, rem1 = m.groups()
-        end_pos = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw_text)
-        extra_rem = raw_text[m.end():end_pos].replace('\n', ' ').strip()
-        narr = re.sub(r'\s+', ' ', f"{rem1} {extra_rem}").strip()
-        if inst_id and inst_id not in narr:
-            narr = f"{narr} Ref:{inst_id}".strip()
-
-        amt = clean_amount(amt_s)
-        bal = clean_amount(bal_s)
-        credit = amt if typ == "CR" else 0.0
-        debit = amt if typ == "DR" else 0.0
-
-        records_rev.append({
-            "bank": "Punjab National Bank",
-            "account_no": metadata["account_no"],
-            "txn_date": dt,
-            "iso_date": parse_iso_date(dt),
-            "narration": narr,
-            "debit": debit,
-            "credit": credit,
-            "balance": bal,
-            "category": categorize_transaction(narr, debit, credit)
-        })
-
-    records = list(reversed(records_rev))
-
-    if records:
-        first = records[0]
-        metadata["opening_balance"] = round(first["balance"] + first["debit"] - first["credit"], 2)
-        metadata["closing_balance"] = records[-1]["balance"]
-        metadata["total_withdrawals"] = round(sum(r["debit"] for r in records), 2)
-        metadata["total_deposits"] = round(sum(r["credit"] for r in records), 2)
-        _fill_period_from_records(metadata, records)
-
-    return records, metadata
-
-def parse_kotak_pdf(pdf_source, password=None):
-    metadata = {
-        "bank": "Kotak Mahindra Bank",
-        "borrower_name": "Kotak Account Holder",
-        "account_no": "",
-        "branch": "Kotak Mahindra Branch",
-        "sol_id": "",
-        "ifsc": "KKBK0000000",
-        "cust_id": "",
-        "email": "",
-        "mobile": "",
-        "account_type": "Savings Account",
-        "period": "",
-        "opening_balance": 0.0,
-        "closing_balance": 0.0,
-        "total_withdrawals": 0.0,
-        "total_deposits": 0.0
-    }
-
-    raw_text = ""
-    try:
-        doc = pymupdf.open(stream=pdf_source if isinstance(pdf_source, bytes) else None,
-                           filename=pdf_source if isinstance(pdf_source, str) else None)
-        if doc.is_encrypted and password:
-            doc.authenticate(password)
-        p0_text = doc[0].get_text()
-
-        per_m = re.search(r'([0-9]{1,2}\s+[A-Za-z]{3}\s+\d{4}\s*-\s*[0-9]{1,2}\s+[A-Za-z]{3}\s+\d{4})', p0_text, re.I)
-        if per_m:
-            metadata["period"] = per_m.group(1).strip()
-
-        name_m = re.search(r'([A-Z][A-Za-z\s\.]{2,45})\s*\n\s*CRN\b', p0_text)
-        if name_m:
-            metadata["borrower_name"] = name_m.group(1).strip()
-
-        acc_m = re.search(r'Account No\.?\s*([0-9]+)', p0_text, re.I)
-        if acc_m:
-            metadata["account_no"] = acc_m.group(1).strip()
-
-        ifsc_m = re.search(r'IFSC Code\s*([A-Z0-9]+)', p0_text, re.I)
-        if ifsc_m:
-            metadata["ifsc"] = ifsc_m.group(1).strip()
-
-        br_m = re.search(r'Branch\s+([^\n\r]+)', p0_text, re.I)
-        if br_m:
-            metadata["branch"] = br_m.group(1).strip()
-
-        open_m = re.search(r'Opening Balance\s*[-–\s]*([\d,]+\.\d{2})', p0_text, re.I)
-        if open_m:
-            metadata["opening_balance"] = clean_amount(open_m.group(1))
-
-        for page in doc:
-            pt = page.get_text()
-            m_end_stmt = re.search(r'End\s+of\s+Statement', pt, re.I)
-            if m_end_stmt:
-                raw_text += "\n" + pt[:m_end_stmt.start()]
-                break
-            raw_text += "\n" + pt
-        doc.close()
-    except Exception as e:
-        print(f"Kotak Metadata error: {e}")
-
-    if metadata["borrower_name"] and metadata["borrower_name"] != "Kotak Account Holder":
-        raw_text = re.sub(re.escape(metadata["borrower_name"]) + r'\s+Account No\.\s+\d+\s+Account Statement[^\n]*', ' ', raw_text, flags=re.I)
-    raw_text = re.sub(r'Statement Generated on[\s\S]{0,60}?Page\s+\d+\s+of\s+\d+', ' ', raw_text, flags=re.I)
-    raw_text = re.sub(r'Savings Account Transactions[\s\S]{0,120}?Balance', ' ', raw_text, flags=re.I)
-
-    txn_pat = re.compile(r'(?m)^(\d{1,4})\s+(\d{2}\s+[A-Za-z]{3}\s+\d{4})\s+')
-    matches = list(txn_pat.finditer(raw_text))
-
-    records = []
-    prev_bal = metadata["opening_balance"]
-
-    for idx, m in enumerate(matches):
-        dt = m.group(2).strip()
-        end_pos = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw_text)
-        chunk = re.sub(r'\s+', ' ', raw_text[m.end():end_pos]).strip()
-
-        nums = re.findall(r'\b[\d,]+\.\d{2}\b', chunk)
-        if len(nums) < 2:
-            continue
-
-        bal = clean_amount(nums[-1])
-        amt = clean_amount(nums[-2])
-        narr = re.sub(r'\b' + re.escape(nums[-2]) + r'\s+' + re.escape(nums[-1]) + r'\s*$', '', chunk).strip()
-
-        if not records and prev_bal == 0.0:
-            prev_bal = _infer_opening_balance(bal, amt, narr)
-            metadata["opening_balance"] = prev_bal
-
-        diff = round(bal - prev_bal, 2)
-        if abs(diff - amt) < 0.05:
-            credit, debit = amt, 0.0
-        elif abs(diff + amt) < 0.05:
-            credit, debit = 0.0, amt
-        elif diff > 0:
-            credit, debit = amt, 0.0
-        else:
-            credit, debit = 0.0, amt
-
-        prev_bal = bal
-        records.append({
-            "bank": "Kotak Mahindra Bank",
-            "account_no": metadata["account_no"],
-            "txn_date": dt,
-            "iso_date": parse_iso_date(dt),
-            "narration": narr,
-            "debit": debit,
-            "credit": credit,
-            "balance": bal,
-            "category": categorize_transaction(narr, debit, credit)
-        })
-
-    if records:
-        metadata["closing_balance"] = records[-1]["balance"]
-        metadata["total_withdrawals"] = round(sum(r["debit"] for r in records), 2)
-        metadata["total_deposits"] = round(sum(r["credit"] for r in records), 2)
-        _fill_period_from_records(metadata, records)
-
-    return records, metadata
-
-
-
-def parse_jana_pdf(pdf_source, password=None):
-    """
-    Precision Multi-Page Parser for Jana Small Finance Bank Statements.
-    Handles reverse-chronological rows, wrapped references, and reversal entries with 0.00 variance.
-    """
-    metadata = {
-        "bank": "Jana Small Finance Bank",
-        "borrower_name": "Jana Account Holder",
-        "account_no": "",
-        "branch": "Jana SFB Branch",
-        "sol_id": "",
-        "ifsc": "JSFB0000000",
-        "cust_id": "",
-        "email": "",
-        "mobile": "",
-        "account_type": "Savings Account",
-        "period": "",
-        "opening_balance": 0.0,
-        "closing_balance": 0.0,
-        "total_withdrawals": 0.0,
-        "total_deposits": 0.0
-    }
-
-    pages_text = []
-    try:
-        doc = pymupdf.open(stream=pdf_source if isinstance(pdf_source, bytes) else None,
-                           filename=pdf_source if isinstance(pdf_source, str) else None)
-        if doc.is_encrypted and password:
-            doc.authenticate(password)
-        p0_text = doc[0].get_text()
-
-        name_m = re.search(r'\b(JSFB0[A-Z0-9]{6})\b\s*\n+([A-Z][A-Z\s\.]{2,45})\n', p0_text) or re.search(r'JANA SMALL FINANCE BANK\s*\n+([A-Z\s\.]{3,45})\n', p0_text)
-        if name_m:
-            metadata["borrower_name"] = name_m.group(name_m.lastindex).strip()
-
-        acc_m = re.search(r'Account Number\s*[:\s]*([0-9]+)', p0_text, re.I)
-        if acc_m:
-            metadata["account_no"] = acc_m.group(1).strip()
-
-        ifsc_m = re.search(r'\b(JSFB0[A-Z0-9]{6})\b', p0_text)
-        if ifsc_m:
-            metadata["ifsc"] = ifsc_m.group(1).strip()
-
-        br_m = re.search(r'Branch Name\s*[:\s]*([^\n\r]+)', p0_text, re.I)
-        if br_m:
-            metadata["branch"] = br_m.group(1).strip()
-
-        per_m = re.search(r'Statement Period\s*[:\s]*([0-9/]+\s*to\s*[0-9/]+)', p0_text, re.I)
-        if per_m:
-            metadata["period"] = per_m.group(1).strip()
-
-        mob_m = re.search(r'Mobile No\s*[:\s]*([0-9+]+)', p0_text, re.I)
-        if mob_m:
-            metadata["mobile"] = mob_m.group(1).strip()
-
-        email_m = re.search(r'Email Id\s*[:\s]*([^\s\n]+@[^\s\n]+)', p0_text, re.I)
-        if email_m:
-            metadata["email"] = email_m.group(1).strip()
-
-        for page in doc[1:]:
-            pages_text.append(page.get_text() or "")
-        doc.close()
-    except Exception as e:
-        print(f"Jana Metadata error: {e}")
-
-    pat = re.compile(r'(\d{2}/\d{2}/\d{4})\s+([A-Z0-9\s\-/]+?)\s+([\d,]+\.\d{2})\s+(-?[\s\xa0]*[\d,]+\.\d{2})\s*(-?[\s\xa0]*[\d,]+\.\d{2})')
-    records_rev = []
-
-    for pt in pages_text:
-        pt = pt.split("As per RBI circular")[0]
-        pt = re.sub(r'Account Relationship Summary\s*JANA SMALL FINANCE BANK', '', pt, flags=re.I)
-        pt = re.sub(r'Txn Date\s+Narration\s+Reference\s+Deposits\s+Balance\s*Withdrawal', '', pt, flags=re.I)
-        matches = list(pat.finditer(pt))
-        prev_end = 0
-        for m in matches:
-            narr = re.sub(r'\s+', ' ', pt[prev_end:m.start()]).strip()
-            prev_end = m.end()
-            dt, ref, dep_s, bal_s, wd_s = m.groups()
-            ref_clean = re.sub(r'\s+', '', ref)
-            dep = float(re.sub(r'[\s\xa0,]', '', dep_s))
-            bal = float(re.sub(r'[\s\xa0,]', '', bal_s))
-            wd = float(re.sub(r'[\s\xa0,]', '', wd_s))
-            if ref_clean and ref_clean not in narr:
-                narr = f"{narr} Ref:{ref_clean}".strip()
-
-            records_rev.append({
-                "bank": "Jana Small Finance Bank",
-                "account_no": metadata["account_no"],
-                "txn_date": dt,
-                "iso_date": parse_iso_date(dt),
-                "narration": narr,
-                "debit": wd,
-                "credit": dep,
-                "balance": bal,
-                "category": categorize_transaction(narr, wd, dep)
-            })
-
-    records = list(reversed(records_rev))
-    if records:
-        first = records[0]
-        metadata["opening_balance"] = round(first["balance"] + first["debit"] - first["credit"], 2)
-        metadata["closing_balance"] = records[-1]["balance"]
-        metadata["total_withdrawals"] = round(sum(r["debit"] for r in records), 2)
-        metadata["total_deposits"] = round(sum(r["credit"] for r in records), 2)
-        _fill_period_from_records(metadata, records)
-
-    return records, metadata
-
-
-def parse_rbl_pdf(pdf_source, password=None):
-    """
-    Precision Multi-Page Parser for RBL Bank Savings Statements.
-    Extracts all multi-line transactions across pages with exact 0.00 variance reconciliation.
-    """
-    metadata = {
-        "bank": "RBL Bank",
-        "borrower_name": "RBL Account Holder",
-        "account_no": "",
-        "branch": "RBL Bank Branch",
-        "sol_id": "",
-        "ifsc": "RATN0000000",
-        "cust_id": "",
-        "email": "",
-        "mobile": "",
-        "account_type": "Savings Account",
-        "period": "",
-        "opening_balance": 0.0,
-        "closing_balance": 0.0,
-        "total_withdrawals": 0.0,
-        "total_deposits": 0.0
-    }
-
-    full_text = ""
-    try:
-        doc = pymupdf.open(stream=pdf_source if isinstance(pdf_source, bytes) else None,
-                           filename=pdf_source if isinstance(pdf_source, str) else None)
-        if doc.is_encrypted and password:
-            doc.authenticate(password)
-        p0_text = doc[0].get_text()
-
-        name_m = re.search(r'Accountholder\s+Name\s*[:\s]*([^\n\r]+)', p0_text, re.I)
-        if name_m:
-            metadata["borrower_name"] = re.sub(r'\s+', ' ', name_m.group(1)).strip()
-
-        acc_m = re.search(r'Savings\s+Account\s+Number\s*[:\s]*([0-9]+)', p0_text, re.I)
-        if acc_m:
-            metadata["account_no"] = acc_m.group(1).strip()
-
-        ifsc_m = re.search(r'IFSC/RTGS/NEFT\s+Code\s*[:\s]*([A-Z0-9]+)', p0_text, re.I)
-        if ifsc_m:
-            metadata["ifsc"] = ifsc_m.group(1).strip()
-
-        br_m = re.search(r'Home\s+Branch\s*[:\s]*([^\n\r]+)', p0_text, re.I)
-        if br_m:
-            metadata["branch"] = re.sub(r'\s+', ' ', br_m.group(1)).strip()
-
-        per_m = re.search(r'Period\s*[:\s]*([0-9-]+\s*to\s*[0-9-]+)', p0_text, re.I)
-        if per_m:
-            metadata["period"] = re.sub(r'\s+', ' ', per_m.group(1)).strip()
-
-        mob_m = re.search(r'Phone\s*[:\s]*([+0-9\(\)]+)', p0_text, re.I)
-        if mob_m:
-            metadata["mobile"] = mob_m.group(1).strip()
-
-        email_m = re.search(r'Email\s+Id\s*[:\s]*([^\s\n]+@[^\s\n]+)', p0_text, re.I)
-        if email_m:
-            metadata["email"] = email_m.group(1).strip()
-
-        for pno, page in enumerate(doc):
-            pt = page.get_text() or ""
-            if "Important Information" in pt and pno > 0:
-                break
-            pt = re.sub(r'^\s*\d{2}/\d{2}/\d{4}\s+\d{1,2}:\d{2}\s*[ap]m\s*\n\d+\s*\nPage\s+\d+\s+of\s+\d+\s*', '', pt, flags=re.I)
-            if pno == 0:
-                m_hdr = re.search(r'Balance\s*\(₹\)\s*', pt)
-                if m_hdr:
-                    pt = pt[m_hdr.end():]
-            pt = re.sub(r'Statement[\s\t]+Summary', ' ', pt, flags=re.I)
-            m_sum = re.search(r'Opening[\s\t]+Balance[\s\S]*?Lien[\s\t]+Amt[\s\t]*₹?[\s\t]*[\d,]+\.\d{2}[\s\t:]*', pt, re.I)
-            if m_sum:
-                open_m = re.search(r'Opening[\s\t]+Balance[\s\t]*₹?[\s\t]*([\d,]+\.\d{2})', m_sum.group(0), re.I)
-                if open_m:
-                    metadata["opening_balance"] = clean_amount(open_m.group(1))
-                close_m = re.search(r'Closing[\s\t]+Balance[\s\t]*₹?[\s\t]*([\d,]+\.\d{2})', m_sum.group(0), re.I)
-                if close_m:
-                    metadata["closing_balance"] = clean_amount(close_m.group(1))
-                pt = pt[:m_sum.start()] + "\n" + pt[m_sum.end():]
-            full_text += "\n" + pt
-        doc.close()
-    except Exception as e:
-        print(f"RBL Metadata error: {e}")
-
-    pat = re.compile(
-        r'(\d{2}/\d{2}/\d{4})\s+(.+?)\s+(\d{2}/\d{2}/\d{4})\s+([\d,]+\.\d{2})\s+([\d,]+\.\d{2})(?=\s*(?:\d{2}/\d{2}/\d{4}|$))',
-        re.S
-    )
-    matches = list(pat.finditer(full_text))
-
-    raw_rev = []
-    for m in matches:
-        dt, narr_raw, _, amt_s, bal_s = m.groups()
-        raw_rev.append({
-            "date": dt,
-            "narr": re.sub(r'\s+', ' ', narr_raw).strip(),
-            "amt": clean_amount(amt_s),
-            "balance": clean_amount(bal_s)
-        })
-
-    raw = list(reversed(raw_rev))
-    records = []
-    prev_bal = metadata["opening_balance"]
-
-    for r in raw:
-        bal, amt, narr = r["balance"], r["amt"], r["narr"]
-        if not records and prev_bal == 0.0:
-            prev_bal = _infer_opening_balance(bal, amt, narr)
-            metadata["opening_balance"] = prev_bal
-
-        diff = round(bal - prev_bal, 2)
-        if abs(diff - amt) < 0.05:
-            credit, debit = amt, 0.0
-        elif abs(diff + amt) < 0.05:
-            credit, debit = 0.0, amt
-        elif diff > 0:
-            credit, debit = amt, 0.0
-        else:
-            credit, debit = 0.0, amt
-
-        prev_bal = bal
-        records.append({
-            "bank": "RBL Bank",
-            "account_no": metadata["account_no"],
-            "txn_date": r["date"],
-            "iso_date": parse_iso_date(r["date"]),
-            "narration": narr,
-            "debit": debit,
-            "credit": credit,
-            "balance": bal,
-            "category": categorize_transaction(narr, debit, credit)
-        })
-
-    if records:
-        metadata["closing_balance"] = records[-1]["balance"]
-        metadata["total_withdrawals"] = round(sum(r["debit"] for r in records), 2)
-        metadata["total_deposits"] = round(sum(r["credit"] for r in records), 2)
-        _fill_period_from_records(metadata, records)
-
-    return records, metadata
 def calculate_daily_abb(records, opening_balance, closing_balance):
     if not records:
         return {"overall_abb": 0.0, "monthly_abb": {}, "min_balance": 0.0, "max_balance": 0.0}
@@ -1473,8 +710,6 @@ def run_gemini_underwriting_intelligence(records, metadata):
         return None
 
     try:
-        client = genai.Client(api_key=api_key)
-
         credit_candidates = []
         for idx, r in enumerate(records):
             c_val = r.get("credit", 0.0)
@@ -1515,9 +750,9 @@ def run_gemini_underwriting_intelligence(records, metadata):
                     "credit": r.get("credit", 0.0)
                 })
 
-        credit_payload = credit_candidates[:35]
-        debit_payload = debit_candidates[:35]
-        churn_payload = churn_candidates[:30]
+        credit_payload = credit_candidates[:20]
+        debit_payload = debit_candidates[:20]
+        churn_payload = churn_candidates[:15]
 
         if not credit_payload and not debit_payload and not churn_payload:
             return None
@@ -1531,14 +766,9 @@ CONSTRAINTS:
 3. Identify genuine employers by stripping prefixes (NEFT, RTGS, IFSC).
 
 TRANSACTION CANDIDATES:
-Credits:
-{json.dumps(credit_payload, indent=2)}
-
-Debits:
-{json.dumps(debit_payload, indent=2)}
-
-Card/Wallet Flows:
-{json.dumps(churn_payload, indent=2)}
+Credits:{json.dumps(credit_payload, separators=(",", ":"))}
+Debits:{json.dumps(debit_payload, separators=(",", ":"))}
+Card/Wallet:{json.dumps(churn_payload, separators=(",", ":"))}
 
 Return ONLY valid JSON:
 {{
@@ -1575,16 +805,14 @@ Return ONLY valid JSON:
 }}"""
 
         response = None
-        for target_model in ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash"]:
+        preferred = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite").strip()
+        model_chain = []
+        for m in [preferred, "gemini-2.5-flash-lite", "gemini-2.5-flash"]:
+            if m and m not in model_chain:
+                model_chain.append(m)
+        for target_model in model_chain:
             try:
-                response = client.models.generate_content(
-                    model=target_model,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        temperature=0.1
-                    )
-                )
+                response = _genai_generate_json(api_key.strip(), target_model, prompt, temperature=0.1)
                 if response and response.text:
                     break
             except Exception:
@@ -1853,88 +1081,3 @@ def compute_underwriting_insights(records, metadata):
         },
         "abb_metrics": abb_stats
     }
-
-def clear_db(db_path=DB_PATH, session_id=None):
-    init_db(db_path)
-    conn = sqlite3.connect(db_path, timeout=30.0)
-    conn.execute("PRAGMA busy_timeout=5000;")
-    c = conn.cursor()
-    if session_id is not None:
-        c.execute("DELETE FROM transactions WHERE session_id = ?", (session_id,))
-        c.execute("DELETE FROM statements WHERE session_id = ?", (session_id,))
-    else:
-        c.execute("DELETE FROM transactions")
-        c.execute("DELETE FROM statements")
-    conn.commit()
-    conn.close()
-
-def save_statement_to_db(records, metadata, insights=None, filename=None, session_id=""):
-    init_db()
-    conn = sqlite3.connect(DB_PATH, timeout=30.0)
-    conn.execute("PRAGMA busy_timeout=5000;")
-    c = conn.cursor()
-    
-    acc = (metadata.get("account_no") or "").strip()
-    if not acc:
-        seed = (filename or "") + str(len(records)) + (records[0].get("txn_date", "") if records else "")
-        acc = "UNK-" + hashlib.md5(seed.encode()).hexdigest()[:8].upper()
-        metadata["account_no"] = acc
-    for r in records:
-        r["account_no"] = acc
-    c.execute("DELETE FROM statements WHERE session_id = ?", (session_id,))
-    c.execute("DELETE FROM transactions WHERE session_id = ?", (session_id,))
-
-    abb_val = insights.get('abb_metrics', {}).get('overall_abb', 0.0) if insights else 0.0
-    c.execute("""
-    INSERT INTO statements (
-        session_id, bank, borrower_name, account_no, branch, sol_id, ifsc, cust_id, email, mobile,
-        account_type, period, opening_balance, closing_balance, total_withdrawals,
-        total_deposits, abb, reconciled, filename
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        session_id,
-        metadata.get("bank", ""),
-        metadata.get("borrower_name", ""),
-        metadata.get("account_no", ""),
-        metadata.get("branch", ""),
-        metadata.get("sol_id", ""),
-        metadata.get("ifsc", ""),
-        metadata.get("cust_id", ""),
-        metadata.get("email", ""),
-        metadata.get("mobile", ""),
-        metadata.get("account_type", ""),
-        metadata.get("period", ""),
-        metadata.get("opening_balance", 0.0),
-        metadata.get("closing_balance", 0.0),
-        metadata.get("total_withdrawals", 0.0),
-        metadata.get("total_deposits", 0.0),
-        abb_val,
-        1 if (insights and insights.get('reconciliation', {}).get('is_reconciled', True)) else 0,
-        filename or metadata.get("bank", "statement.pdf")
-    ))
-              
-    tx_tuples = [
-        (
-            session_id,
-            r.get("bank", ""),
-            r.get("account_no", ""),
-            r.get("txn_date", ""),
-            r.get("iso_date", ""),
-            r.get("narration", ""),
-            r.get("debit", 0.0),
-            r.get("credit", 0.0),
-            r.get("balance", 0.0),
-            r.get("category", "GENERAL"),
-            r.get("clean_entity") or r.get("sub_category", "")
-        )
-        for r in records
-    ]
-    
-    c.executemany("""
-    INSERT INTO transactions (
-        session_id, bank, account_no, txn_date, iso_date, narration, debit, credit, balance, category, sub_category
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, tx_tuples)
-    
-    conn.commit()
-    conn.close()
