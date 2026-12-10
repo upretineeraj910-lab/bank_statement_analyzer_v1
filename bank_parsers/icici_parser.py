@@ -282,18 +282,17 @@ def _parse_6col_page(page, metadata, categorize_fn, date_parser) -> tuple[list[d
 
         row_top = max(hdr_bottom_y + 0.5, prev_bf_bottom, y - 11.5)
 
-        # Check if next row has a wrapped line above its date baseline or is a single-line Sweep/B/F row
-        next_has_preline = True
+        # Single-line Sweep/B/F rows never have a wrapped pre-line above their date baseline
+        next_offset = 11.2
         if idx + 1 < len(date_words):
             ny = date_words[idx + 1][1]
-            above_next = [
+            next_row_text = " ".join(
                 w[4].strip() for w in words
-                if (ny - 11.5) <= w[1] < (ny - 2.5) and w[0] >= 150
-            ]
-            if not above_next:
-                next_has_preline = False
+                if abs(w[1] - ny) <= 2.5 and w[0] >= 150
+            )
+            if any(k in next_row_text for k in ("Sweep", "Rev Sweep", "B/F")):
+                next_offset = 3.0
 
-        next_offset = 11.2 if next_has_preline else 3.0
         next_date_top = (date_words[idx + 1][1] - next_offset) if idx + 1 < len(date_words) else (page.rect.height + 1)
         next_banner_top = min((by - 2.0 for by in section_banners if by > y), default=page.rect.height + 1)
         next_y = min(next_date_top, next_banner_top)
