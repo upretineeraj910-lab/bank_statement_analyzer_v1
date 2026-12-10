@@ -77,7 +77,7 @@
       </div>
       <div>
         <div class="flex items-center gap-2">
-          <span class="font-bold text-lg tracking-tight bg-gradient-to-r from-white via-slate-200 to-indigo-200 bg-clip-text text-transparent">FinTech UnderwriteIQ</span>
+          <span class="font-bold text-lg tracking-tight bg-gradient-to-r from-white via-slate-200 to-indigo-200 bg-clip-text text-transparent">LoanSarrthi</span>
           <span class="text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">On-Demand Ingestion</span>
         </div>
         <p class="text-xs text-slate-400">Automated Statement Parsing & Credit Underwriting Intelligence</p>
@@ -904,8 +904,11 @@
           document.getElementById("navSwitcherContainer").classList.remove("flex");
           
           // Disable export buttons
-          document.getElementById("btnExcelExport").disabled = true;
-          document.getElementById("btnExcelExport").classList.add("cursor-not-allowed", "opacity-50");
+          const btnExcelDis = document.getElementById("btnExcelExport");
+          if (btnExcelDis) {
+            btnExcelDis.disabled = true;
+            btnExcelDis.classList.add("cursor-not-allowed", "opacity-50");
+          }
           document.getElementById("btnJsonExport").disabled = true;
           document.getElementById("btnJsonExport").classList.add("cursor-not-allowed", "opacity-50");
         } else {
@@ -916,8 +919,11 @@
           document.getElementById("navSwitcherContainer").classList.add("flex");
           
           // Enable export buttons
-          document.getElementById("btnExcelExport").disabled = false;
-          document.getElementById("btnExcelExport").classList.remove("cursor-not-allowed", "opacity-50");
+          const btnExcelEn = document.getElementById("btnExcelExport");
+          if (btnExcelEn) {
+            btnExcelEn.disabled = false;
+            btnExcelEn.classList.remove("cursor-not-allowed", "opacity-50");
+          }
           document.getElementById("btnJsonExport").disabled = false;
           document.getElementById("btnJsonExport").classList.remove("cursor-not-allowed", "opacity-50");
 
