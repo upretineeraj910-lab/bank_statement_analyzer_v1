@@ -18,6 +18,7 @@ from .hdfc_parser import parse_hdfc_pdf
 from .icici_parser import parse_icici_pdf
 from .idfc_parser import parse_idfc_pdf
 from .jana_parser import parse_jana_pdf
+from .karnataka_parser import parse_karnataka_pdf
 from .kotak_parser import parse_kotak_pdf
 from .pnb_parser import parse_pnb_pdf
 from .rbl_parser import parse_rbl_pdf
@@ -64,6 +65,15 @@ def _parse_yes(pdf_source, password=None):
     )
 
 
+def _parse_karnataka(pdf_source, password=None):
+    return parse_karnataka_pdf(
+        pdf_source,
+        password=password,
+        categorize_fn=categorize_transaction,
+        date_parser=parse_iso_date,
+    )
+
+
 # Ordered routing table: (match_tokens, parser_callable)
 PARSER_ROUTES: tuple[tuple[tuple[str, ...], Callable], ...] = (
     (("UCO",), _parse_uco),
@@ -82,6 +92,7 @@ PARSER_ROUTES: tuple[tuple[tuple[str, ...], Callable], ...] = (
     (("RBL",), parse_rbl_pdf),
     (("Central Bank",), _parse_cbi),
     (("YES Bank",), _parse_yes),
+    (("Karnataka",), _parse_karnataka),
 )
 
 

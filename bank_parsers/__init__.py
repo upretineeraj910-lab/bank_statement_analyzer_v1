@@ -25,6 +25,7 @@ from .jana_parser import parse_jana_pdf
 from .rbl_parser import parse_rbl_pdf
 from .cbi_parser import parse_cbi_pdf
 from .yes_parser import parse_yes_pdf
+from .karnataka_parser import parse_karnataka_pdf
 from .universal_parser import parse_universal_pdf
 from .registry import PARSER_ROUTES, parse_statement_pdf
 
@@ -53,6 +54,7 @@ __all__ = [
     "parse_rbl_pdf",
     "parse_cbi_pdf",
     "parse_yes_pdf",
+    "parse_karnataka_pdf",
     "parse_universal_pdf",
     "PARSER_ROUTES",
     "parse_statement_pdf",
