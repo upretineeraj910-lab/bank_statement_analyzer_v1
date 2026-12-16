@@ -1,5 +1,5 @@
 """
-FinTech Bank Statement Analyzer & Underwriting Engine
+LoanSaarthi Bank Statement Analyzer & Underwriting Engine
 Supports Federal Bank (10-col), HDFC Bank (7-col), Axis Bank (7-col), 
 IDFC FIRST Bank (7-col), SBI Bank (8-col), ICICI Bank (7-col), Canara Bank (5-col),
 Standard Chartered (7-col), and Universal/Generic layouts.
@@ -438,16 +438,25 @@ def detect_bank_format(file_bytes=None, file_path=None, password=None):
                 return {"is_encrypted": True, "auth_failed": False, "detected_bank": "Protected PDF"}
                 
         p0_raw = doc[0].get_text() if len(doc) > 0 else ""
-        m_table = re.search(r'\n\s*(?:Date|Txn\s*Date|Tran\s*Date|Value\s*Date|Description|Particulars)\s*[\n\r]', p0_raw, re.I)
-        header_clean = p0_raw[:m_table.start()].upper() if m_table else p0_raw[:1500].upper()
-        p0_header = p0_raw[:2500].upper()
+        # Single-line aur multi-line dono table headers par split karein taaki
+        # transaction rows ke IFSC codes (e.g. SCBL0036046) header check me na aayein
+        m_table = re.search(
+            r'(?:^|\n)\s*(?:S\s*No\.?|Date|Txn\s*Date|Tran\s*Date|Value\s*Date|Description|Particulars)\b[^\n]*[\n\r]',
+            p0_raw,
+            re.I,
+        )
+        header_clean = p0_raw[:m_table.start()].upper() if m_table else ""
+        p0_header = p0_raw.upper()
 
         full_sample_text = ""
         for i in range(min(3, len(doc))):
             full_sample_text += " " + doc[i].get_text()
         text_upper = full_sample_text.upper()
 
-        m_ifsc = re.search(r'IFSC\s*(?:CODE)?\s*[:\.\s]\s*([A-Z]{4}0[A-Z0-9]{6})', p0_header)
+        m_ifsc = (
+            re.search(r'IFSC\s*(?:CODE)?[\s:.\n\r]+([A-Z]{4}0[A-Z0-9]{6})', p0_header)
+            or re.search(r'\b(HDFC0[A-Z0-9]{6})\b', p0_header)
+        )
         if m_ifsc:
             code = m_ifsc.group(1)[:4]
             if code == "YESB":
@@ -502,7 +511,8 @@ def detect_bank_format(file_bytes=None, file_path=None, password=None):
                     "columns": ["Sr.No", "Txn. Date", "Description", "Cheque No.", "Dr/Cr", "Amount", "Balance"],
                     "pages": len(doc),
                 }
-# Text Fallback
+
+        # Text Fallback
         if "UCO BANK" in header_clean or "UCO BANK" in text_upper or "UCBA" in p0_header:
             return {"is_encrypted": False, "detected_bank": "UCO Bank", "layout": "5-column UCO Bank Statement", "columns": ["Date", "Particulars", "Withdrawals", "Deposits", "Balance"], "pages": len(doc)}
         elif "STANDARD CHARTERED" in header_clean or "STANCHART" in header_clean or "SCBL" in header_clean or "STANDARD CHARTERED" in text_upper:
@@ -916,7 +926,8 @@ def compute_underwriting_insights(records, metadata):
         "JAIFINANCE": "Jai Finance",
         "MPOKKET": "mPokket Financial Services",
         "TALAZEN": "Talazen (Tala Loan)",
-        "POCKETMIT": "PocketMit","PIRAMAL": "Piramal Capital & Housing Finance",
+        "POCKETMIT": "PocketMit",
+        "PIRAMAL": "Piramal Capital & Housing Finance",
     }
 
     loan_df = df[df['category'].str.contains('EMI_LOAN', na=False)]

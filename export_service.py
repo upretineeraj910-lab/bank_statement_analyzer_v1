@@ -1,5 +1,5 @@
 """
-FinTech Export Service
+LoanSaarthi Export Service
 Generates:
 1. Multi-Sheet Professional Excel (.xlsx) with Slate/Navy styling, tab colors, and accounting formatting.
 2. Loan Origination System (LOS) compliant JSON schema export.
@@ -58,7 +58,7 @@ def create_excel_report(insights_data, transactions, bank_filter="All Statements
     # Banner
     reconc = insights_data.get("reconciliation", {})
     ws1.merge_cells("A1:G2")
-    ws1["A1"] = f"FinTech Bank Statement Analyzer & Underwriting Executive Report"
+    ws1["A1"] = f"LoanSaarthi Bank Statement Analyzer & Underwriting Executive Report"
     ws1["A1"].font = font_title
     ws1["A1"].fill = fill_navy_title
     ws1["A1"].alignment = Alignment(horizontal="center", vertical="center")
@@ -333,7 +333,7 @@ def create_los_json(insights_data, transactions, bank_filter="All Statements"):
     payload = {
         "los_metadata": {
             "application_id": f"LOS-AGY-{int(datetime.now().timestamp())}",
-            "system": "FinTech Underwriting & Statement Intelligence Engine 2.0",
+            "system": "LoanSaarthi Underwriting & Statement Intelligence Engine 2.0",
             "generated_timestamp": datetime.now().isoformat(),
             "bank_scope": bank_filter,
             "verification_status": "PROCESSED - AUTHENTICITY NOT VERIFIED",

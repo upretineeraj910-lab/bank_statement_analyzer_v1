@@ -1,5 +1,5 @@
 """
-FinTech Bank Statement Analyzer & Underwriting Dashboard Server
+LoanSaarthi Bank Statement Analyzer & Underwriting Dashboard Server
 FastAPI Web Application backend.
 """
 
@@ -51,7 +51,7 @@ async def lifespan(app: FastAPI):
     init_db()
     yield
 
-app = FastAPI(title="FinTech Bank Statement Analyzer & Underwriting Suite", version="3.2", lifespan=lifespan)
+app = FastAPI(title="LoanSaarthi Bank Statement Analyzer & Underwriting Suite", version="3.2", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -609,13 +609,13 @@ def index_page():
     if os.path.exists(index_path):
         with open(index_path, "r", encoding="utf-8") as f:
             return f.read()
-    return "<h1>FinTech Bank Statement Analyzer</h1>"
+    return "<h1>LoanSaarthi Bank Statement Analyzer</h1>"
 
 if __name__ == "__main__":
     import uvicorn
     import argparse
 
-    parser = argparse.ArgumentParser(description="FinTech Bank Statement Analyzer Server")
+    parser = argparse.ArgumentParser(description="LoanSaarthi Bank Statement Analyzer Server")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8000)), help="Port to run server on")
     parser.add_argument("--host", type=str, default=os.environ.get("HOST", "0.0.0.0"), help="Host to listen on")
     parser.add_argument("--reload", action="store_true", default=False, help="Enable auto-reload")
@@ -625,7 +625,7 @@ if __name__ == "__main__":
         args.port = int(unknown[0])
 
     print(f"\n=======================================================", flush=True)
-    print(f"🚀 FinTech Analyzer Server starting on http://{args.host}:{args.port}", flush=True)
+    print(f"🚀 LoanSaarthi Analyzer Server starting on http://{args.host}:{args.port}", flush=True)
     print(f"📂 Open your browser at: http://{args.host}:{args.port}", flush=True)
     print(f"=======================================================\n", flush=True)
 
